@@ -350,6 +350,94 @@ fn invalid_amount_filter_shows_an_error() {
 }
 
 #[test]
+fn date_filter() {
+    // The transactions are on 1 to 7 October 2026, one each day.
+    let (_test, mut http, _, _) = bulk_setup();
+    for (query, expected) in [
+        ("from=2026-10-03", &["Small bill", "Refund", "Card payment", "Payment", "Deposit"][..]),
+        ("to=2026-10-02", &["Premium", "Deductible"][..]),
+        ("from=2026-10-02&to=2026-10-04", &["Deductible", "Small bill", "Refund"][..]),
+        ("from=2026-10-04&to=2026-10-04", &["Refund"][..]),
+        (
+            "from=2026-10-02&to=2026-10-06&direction=outflow",
+            &["Deductible", "Small bill", "Card payment"][..],
+        ),
+        ("from=2026-11-01", &[][..]),
+        ("from=&to=", NAMES),
+    ] {
+        let page = http.get(&format!("/transactions?{query}"));
+        assert_eq!(page.status, 200);
+        assert_eq!(names_in(&page.text(), NAMES), set(expected), "{query}");
+    }
+    let page = http.get("/transactions?from=2026-10-02&to=2026-10-04").text();
+    assert!(page.contains(r#"name="from" value="2026-10-02""#));
+    assert!(page.contains(r#"name="to" value="2026-10-04""#));
+    assert!(page.contains("3 transactions."));
+    assert!(page.contains(r#"<input type="hidden" name="from" value="2026-10-02">"#));
+    assert!(
+        page.contains(
+            r#"name="return_to" value="/transactions?from=2026-10-02&amp;to=2026-10-04&amp;page=1""#
+        )
+    );
+}
+
+#[test]
+fn calendar_year_links() {
+    let test = TestApp::new();
+    let (mut http, _) = test.anna();
+    let year = feljosit::dates::year(feljosit::dates::today());
+    test.app.with_db(|conn| {
+        let user = User::by_username(conn, "anna").unwrap().unwrap();
+        let private = plain_account(conn, &user, "Private", AccountType::Checking, "CHF");
+        manual_tx(conn, &private, date(year - 2, 6, 1), -100, None);
+        manual_tx(conn, &private, date(year, 1, 1), -200, None);
+    });
+    let page = http.get("/transactions?direction=outflow").text();
+    // The newest year is first. The years without transactions between them are included.
+    let links: Vec<String> = (0..3)
+        .map(|i| {
+            let y = year - i;
+            format!(
+                r#"<a href="/transactions?from={y}-01-01&amp;to={y}-12-31&amp;direction=outflow" >{y}</a>"#
+            )
+        })
+        .collect();
+    let positions: Vec<usize> = links.iter().map(|l| page.find(l.as_str()).expect(l)).collect();
+    assert!(positions.windows(2).all(|w| w[0] < w[1]));
+    let page = http.get(&format!("/transactions?from={y}-01-01&to={y}-12-31", y = year - 2)).text();
+    assert!(page.contains(&format!(r#"aria-current="page">{}</a>"#, year - 2)));
+    assert!(page.contains("1 transactions."));
+}
+
+#[test]
+fn invalid_date_filter() {
+    let (_test, mut http, _, _) = bulk_setup();
+    assert_eq!(http.get("/transactions?from=abc").status, 422);
+    assert_eq!(http.get("/transactions?to=01.10.2026").status, 422);
+    let page = http.get("/transactions?from=2026-10-05&to=2026-10-01").text();
+    assert!(page.contains("The start date must be on or before the end date."));
+    assert_eq!(names_in(&page, NAMES), set(NAMES));
+}
+
+#[test]
+fn bulk_category_of_all_uses_the_date_filter() {
+    let (test, mut http, token, data) = bulk_setup();
+    let page = bulk_all(
+        &mut http,
+        &token,
+        &[("from", "2026-10-02"), ("to", "2026-10-03")],
+        2,
+        &data["category"].to_string(),
+    );
+    assert!(page.contains("The category of 2 transactions is changed."));
+    for name in ["deductible", "small"] {
+        assert_eq!(state(&test, data[name]), (Some(data["category"]), false), "{name}");
+    }
+    assert_eq!(state(&test, data["premium"]), (None, false));
+    assert_eq!(state(&test, data["refund"]), (None, false));
+}
+
+#[test]
 fn filters_stay_in_the_links() {
     let (_test, mut http, _, _) = bulk_setup();
     let page = http.get("/transactions?direction=outflow&min=300").text();

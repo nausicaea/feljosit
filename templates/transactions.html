@@ -33,6 +33,8 @@
   </label>
   <label>Minimum amount <input name="min" value="{{ amount_min }}" maxlength="32" inputmode="decimal" size="9" placeholder="0.00"></label>
   <label>Maximum amount <input name="max" value="{{ amount_max }}" maxlength="32" inputmode="decimal" size="9" placeholder="0.00"></label>
+  <label>From <input type="date" name="from" value="{{ date_from }}" min="1900-01-01" max="9998-12-31"></label>
+  <label>To <input type="date" name="to" value="{{ date_to }}" min="1900-01-01" max="9998-12-31"></label>
   <label>Sort
     <select name="sort" data-autosubmit-change>
       {% for value, label in sort_orders|items %}<option value="{{ value }}" {% if sort == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
@@ -43,7 +45,11 @@
   {% if filters_active %}<a href="/transactions{{ '?' ~ display_query if display_query }}">Remove the filters</a>{% endif %}
 </form>
 
-{% if amount_error %}<p class="flash error" role="alert">{{ amount_error }}</p>{% endif %}
+<nav class="tabs" aria-label="Calendar year">
+  {% for y in years %}<a href="{{ y.href }}" {% if y.current %}aria-current="page"{% endif %}>{{ y.year }}</a>{% endfor %}
+</nav>
+
+{% if filter_error %}<p class="flash error" role="alert">{{ filter_error }}</p>{% endif %}
 <p class="hint">{{ total }} transactions. The amount filter compares the amount without its sign.</p>
 {% if transactions %}
 <form method="post" action="/transactions/bulk-category" id="bulk" class="filters bulk">

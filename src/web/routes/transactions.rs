@@ -7,6 +7,9 @@ use minijinja::value::Value;
 use rusqlite::types::Value as SqlValue;
 
 use super::redirect;
+use super::reports::{calendar_years, year_range};
+use crate::dates::Date;
+use crate::db::date_text;
 use crate::iban::normalise_iban;
 use crate::models::{Account, CategoryGroup, Transaction, TransactionSource, TransferMethod, TransferStatus};
 use crate::money::{Decimal, exponent, parse_user_amount, parse_user_decimal};
@@ -46,6 +49,8 @@ const LIST_PARAMS: &[&str] = &[
     "direction",
     "min",
     "max",
+    "from",
+    "to",
     "page",
     "matched",
     "iban",
@@ -111,7 +116,9 @@ struct ListFilter {
     direction: String,
     amount_min: String,
     amount_max: String,
-    /// An error message for the amount filter, or `None`.
+    date_from: String,
+    date_to: String,
+    /// An error message for the amount filter or the date filter, or `None`.
     error: Option<String>,
 }
 
@@ -145,6 +152,9 @@ struct FilterInput<'a> {
     direction: &'a str,
     amount_min: &'a str,
     amount_max: &'a str,
+    /// The first and the last booking date. The filter includes both dates.
+    date_from: Option<Date>,
+    date_to: Option<Date>,
 }
 
 /// Make the conditions of the filters. Unknown values: no filter.
@@ -229,6 +239,19 @@ fn list_filter(ctx: &Ctx<'_>, auth: &Auth, input: &FilterInput<'_>) -> Result<Li
             c.push(&format!("({})", alternatives.join(" OR ")), values);
         }
     }
+    let (mut date_from, mut date_to) = (input.date_from, input.date_to);
+    if let (Some(from), Some(to)) = (date_from, date_to)
+        && from > to
+    {
+        error = Some("The start date must be on or before the end date.".to_string());
+        (date_from, date_to) = (None, None);
+    }
+    if let Some(from) = date_from {
+        c.push("t.booking_date >= ?", vec![date_text(from).into()]);
+    }
+    if let Some(to) = date_to {
+        c.push("t.booking_date <= ?", vec![date_text(to).into()]);
+    }
     let q = input.q.trim();
     if !q.is_empty() {
         let pattern = format!("%{}%", escape_like(q));
@@ -248,6 +271,8 @@ fn list_filter(ctx: &Ctx<'_>, auth: &Auth, input: &FilterInput<'_>) -> Result<Li
         sql.push(')');
         c.push(&sql, values);
     }
+    let iso = |d: Option<Date>| d.map(date_text).unwrap_or_default();
+    let (date_from_text, date_to_text) = (iso(date_from), iso(date_to));
     let mut params = Vec::new();
     if let Some(account) = input.account {
         params.push(("account".to_string(), account.to_string()));
@@ -258,6 +283,8 @@ fn list_filter(ctx: &Ctx<'_>, auth: &Auth, input: &FilterInput<'_>) -> Result<Li
         ("direction", direction),
         ("min", amount_min.trim()),
         ("max", amount_max.trim()),
+        ("from", date_from_text.as_str()),
+        ("to", date_to_text.as_str()),
     ] {
         if !value.is_empty() {
             params.push((name.to_string(), value.to_string()));
@@ -270,6 +297,8 @@ fn list_filter(ctx: &Ctx<'_>, auth: &Auth, input: &FilterInput<'_>) -> Result<Li
         direction: direction.to_string(),
         amount_min: amount_min.trim().to_string(),
         amount_max: amount_max.trim().to_string(),
+        date_from: date_from_text,
+        date_to: date_to_text,
         error,
     })
 }
@@ -332,6 +361,8 @@ pub fn transactions_page(ctx: &mut Ctx<'_>) -> Result<Response> {
     let direction = query.text("direction", 10)?;
     let amount_min = query.text("min", 32)?;
     let amount_max = query.text("max", 32)?;
+    let date_from = query.date("from")?;
+    let date_to = query.date("to")?;
     let mut sort = query.text("sort", 20)?;
     let page = query.int("page")?.unwrap_or(1);
     if !(1..=100_000).contains(&page) {
@@ -352,6 +383,8 @@ pub fn transactions_page(ctx: &mut Ctx<'_>) -> Result<Response> {
         direction: &direction,
         amount_min: &amount_min,
         amount_max: &amount_max,
+        date_from,
+        date_to,
     };
     let found = list_filter(ctx, &auth, &input)?;
     let total = count(ctx, &found, "")?;
@@ -402,6 +435,23 @@ pub fn transactions_page(ctx: &mut Ctx<'_>) -> Result<Response> {
         .iter()
         .map(|a| context! { id => a.id, name => a.name.clone(), closed => a.closed })
         .collect();
+    // A link for each calendar year. The link keeps the other filters.
+    let other_params: Vec<(String, String)> =
+        all_params.iter().filter(|(k, _)| k != "from" && k != "to").cloned().collect();
+    let data_range = crate::services::reports::transaction_date_range(ctx.db, auth.user.id)?;
+    let years: Vec<Value> = calendar_years(data_range, crate::dates::today())
+        .into_iter()
+        .map(|year| {
+            let (start, end) = year_range(year);
+            let mut pairs = vec![("from".to_string(), date_text(start)), ("to".to_string(), date_text(end))];
+            pairs.extend(other_params.iter().cloned());
+            context! {
+                year => year,
+                href => format!("/transactions?{}", urlencode_pairs(&pairs)),
+                current => found.date_from == date_text(start) && found.date_to == date_text(end),
+            }
+        })
+        .collect();
     let filter_params = Value::from_pairs(found.params.iter().map(|(k, v)| (k.clone(), v.clone())));
     ctx.render(
         Some(&auth),
@@ -430,8 +480,11 @@ pub fn transactions_page(ctx: &mut Ctx<'_>) -> Result<Response> {
             directions => ordered_map(DIRECTIONS),
             amount_min => found.amount_min,
             amount_max => found.amount_max,
-            amount_error => found.error,
+            date_from => found.date_from,
+            date_to => found.date_to,
+            filter_error => found.error,
             filter_params => filter_params,
+            years => years,
             selectable => selectable,
             today => crate::dates::format(crate::dates::today(), "%Y-%m-%d"),
         },
@@ -570,6 +623,8 @@ pub fn set_category_bulk(ctx: &mut Ctx<'_>) -> Result<Response> {
     let direction = form.text("direction", 10)?;
     let amount_min = form.text("min", 32)?;
     let amount_max = form.text("max", 32)?;
+    let date_from = form.date("from")?;
+    let date_to = form.date("to")?;
 
     let to_transfer = category_id == "transfer";
     let mut target = None;
@@ -589,6 +644,8 @@ pub fn set_category_bulk(ctx: &mut Ctx<'_>) -> Result<Response> {
             direction: &direction,
             amount_min: &amount_min,
             amount_max: &amount_max,
+            date_from,
+            date_to,
         };
         let found = list_filter(ctx, &auth, &input)?;
         if let Some(error) = &found.error {

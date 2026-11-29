@@ -11,6 +11,11 @@
   <a href="/reports/categories?{{ period_query | urlencode }}" {% if base == '/reports/categories' %}aria-current="page"{% endif %}>Spending by category</a>
   <a href="/reports/counterparties?{{ period_query | urlencode }}" {% if base == '/reports/counterparties' %}aria-current="page"{% endif %}>Spending by counterparty</a>
 </nav>
+{% if years %}
+<nav class="tabs" aria-label="Calendar year">
+  {% for y in years %}<a href="{{ base }}?{{ {'from': y.from, 'to': y.to} | merge(keep) | urlencode }}" {% if y.current %}aria-current="page"{% endif %}>{{ y.year }}</a>{% endfor %}
+</nav>
+{% endif %}
 <form method="get" action="{{ base }}" class="filters" aria-label="Custom period">
   {% for k, v in keep|items %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
   <label>From <input type="date" name="from" value="{{ form_from }}" min="1900-01-01" max="9998-12-31" required></label>
