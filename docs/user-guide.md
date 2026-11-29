@@ -321,7 +321,9 @@ The page shows:
 
 - Income, expenses, net amount and savings rate.
 - Income and expenses for each month.
-- Spending by category.
+- Spending by category group and by category. The largest group is first. Below
+  each group are its categories, largest first. Uncategorised outflows are one row,
+  "Uncategorised".
 - Net worth (all accounts, one chart for each currency).
 
 To compare the categories over time, click "Spending by category" below the

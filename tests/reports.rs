@@ -83,6 +83,74 @@ fn flows_spending_and_net_worth() {
     assert_eq!(values, vec![300000, 249300, 249300]);
 }
 
+/// The name, the total, the categories and the "uncategorised" flag of a group.
+type GroupRow<'a> = (&'a str, i64, Vec<(&'a str, i64)>, bool);
+
+#[test]
+fn spending_by_category_group() {
+    let (conn, user, account, cats) = setup();
+    for (amount, cat) in [
+        (-200000, Some("Rent and service charges")),  // Fixed costs.
+        (-10000, Some("Health insurance (KVG/VVG)")), // Fixed costs.
+        (-50000, Some("Groceries")),                  // Daily life.
+        (-60000, Some("Eating out")),                 // Daily life.
+        (-1000, Some("Clothing")),                    // Daily life.
+        (2000, Some("Clothing")),                     // A refund: no spending.
+        (-3000, None),
+        (500000, Some("Salary")), // Income.
+    ] {
+        spend(&conn, &account, date(2026, 2, 3), amount, cat.map(|c| cats[c]), "x");
+    }
+    let (start, end) = (date(2026, 1, 1), date(2026, 3, 31));
+    let spending = reports::spending_by_category(&conn, user.id, start, end).unwrap();
+    let groups = reports::spending_by_group(&spending);
+    let rows: Vec<GroupRow<'_>> = groups
+        .iter()
+        .map(|g| {
+            let categories = g.categories.iter().map(|c| (c.name.as_str(), c.total)).collect();
+            (g.name.as_str(), g.total, categories, g.uncategorised)
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "Fixed costs",
+                210000,
+                vec![("Rent and service charges", 200000), ("Health insurance (KVG/VVG)", 10000)],
+                false
+            ),
+            ("Daily life", 110000, vec![("Eating out", 60000), ("Groceries", 50000)], false),
+            ("Uncategorised", 3000, vec![], true),
+        ]
+    );
+    // The bars of the groups and of the categories use the same scale.
+    let input: Vec<(charts::BarGroup, bool)> = groups
+        .iter()
+        .map(|g| {
+            (
+                (g.name.clone(), g.total, g.categories.iter().map(|c| (c.name.clone(), c.total)).collect()),
+                g.uncategorised,
+            )
+        })
+        .collect();
+    let bars = charts::grouped_horizontal_bars(&input, &|v: f64| v.to_string());
+    assert_eq!(bars[0].bar.percent, 100.0);
+    assert!(approx(bars[0].rows[0].percent, 200000.0 / 210000.0 * 100.0));
+    assert!(approx(bars[1].bar.share, 110000.0 / 323000.0 * 100.0));
+    assert!(approx(bars[1].rows[1].share, 50000.0 / 323000.0 * 100.0));
+    assert!(bars[2].single && !bars[0].single);
+}
+
+#[test]
+fn overview_shows_the_category_groups() {
+    let (_test, mut http, _) = page_setup("Migros");
+    let page = http.get("/reports?period=6m").text();
+    let group = page.find(r#"<th scope="rowgroup">Daily life</th>"#).expect("group row");
+    let category = page.find(r#"<th scope="row">Groceries</th>"#).expect("category row");
+    assert!(group < category);
+}
+
 #[test]
 fn charts_geometry() {
     let fmt = |v: f64| v.to_string();
