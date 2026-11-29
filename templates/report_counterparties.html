@@ -60,7 +60,7 @@
     </tbody>
   </table>
   </div>
-  <p><a href="/transactions?{{ dict(q=row.name[:100]) | urlencode }}">Search the transactions for this counterparty</a> (all dates).</p>
+  <p><a href="/transactions?{{ dict(q=row.name[:100]) | urlencode }}&amp;from={{ start }}&amp;to={{ end }}">Search the transactions for this counterparty in this period</a>.</p>
 </section>
 {% endif %}
 {% endblock %}

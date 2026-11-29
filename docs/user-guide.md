@@ -193,8 +193,12 @@ list and do the change again.
 
 1. Click "Transactions".
 2. Select an account, a category, a direction, or more of them. Or type a text in
-   "Search" or an amount in "Minimum amount" or "Maximum amount". Then click
-   "Filter".
+   "Search", an amount in "Minimum amount" or "Maximum amount", or a date in
+   "From" or "To". Then click "Filter".
+
+The date filter uses the booking date. It includes the two dates. If you type only
+"From", the list shows the transactions from that date. If you type only "To", the
+list shows the transactions until that date.
 
 The amount filter compares the amount without its sign. For example, "Minimum
 amount" 300 shows an outflow of −450.00 and an inflow of 300.00. To see only
@@ -349,6 +353,14 @@ The table shows one row for each expense category with spending in the period:
 The details of a category show the spending per month and the counterparties with
 the most spending. Use them to find where the money goes, for example the shop or
 the restaurant.
+
+To see the transactions of the category in the period, click "Show the transactions
+of this category in this period". The transaction list then has the same category
+and the same dates as the report.
+
+NOTE: The period "12 months" is not the calendar year. It is the current month and
+the 11 months before it. To see only one calendar year, type the first and the
+last day of the year in "From" and "To", and then click "Show".
 
 The report uses the same transactions as "Spending by category" on the overview:
 expense categories and uncategorised outflows of budget accounts, without

@@ -74,7 +74,7 @@
   </table>
   </div>
   {% endif %}
-  <p><a href="/transactions?{{ 'uncategorised=true' if row.category_id is none else 'category=' ~ row.category_id }}">Show all transactions of this category</a> (all dates).</p>
+  <p><a href="/transactions?{{ 'category=uncategorised' if row.category_id is none else 'category=' ~ row.category_id }}&amp;from={{ start }}&amp;to={{ end }}">Show the transactions of this category in this period</a>.</p>
 </section>
 {% endif %}
 {% endif %}

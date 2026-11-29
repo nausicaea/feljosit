@@ -446,4 +446,18 @@ fn counterparty_report_page() {
     let category = http.get(&format!("/reports/categories?period=6m&category={}", cats["Groceries"])).text();
     assert!(category.contains("/reports/counterparties?counterparty=Migros+%26+Co"), "{category}");
     assert!(category.contains(r#"href="/reports/counterparties?period=6m""#));
+    // The links to the transaction list use the dates of the period.
+    let detail = http
+        .get(&format!("/reports/categories?from=2026-01-01&to=2026-06-30&category={}", cats["Groceries"]));
+    let link = format!(
+        r#"href="/transactions?category={}&amp;from=2026-01-01&amp;to=2026-06-30""#,
+        cats["Groceries"]
+    );
+    assert!(detail.text().contains(&link), "{}", detail.text());
+    let detail = http.get("/reports/counterparties?from=2026-01-01&to=2026-06-30&counterparty=Migros+%26+Co");
+    assert!(
+        detail
+            .text()
+            .contains(r#"href="/transactions?q=Migros+%26+Co&amp;from=2026-01-01&amp;to=2026-06-30""#)
+    );
 }
