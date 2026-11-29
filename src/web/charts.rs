@@ -230,6 +230,43 @@ pub fn horizontal_bars(items: &[(String, i64)], fmt: Formatter<'_>) -> Vec<HBar>
         .collect()
 }
 
+/// A group of a grouped horizontal bar list: the bar of the group and the bars of its
+/// rows.
+#[derive(Debug, Clone, Serialize)]
+pub struct HBarGroup {
+    pub bar: HBar,
+    pub rows: Vec<HBar>,
+    /// A group that is only one row, without rows below it.
+    pub single: bool,
+}
+
+/// A group of the input of [`grouped_horizontal_bars`]: label, value and rows.
+pub type BarGroup = (String, i64, Vec<(String, i64)>);
+
+/// Rows for a horizontal bar list with groups.
+///
+/// All bars use the same scale: the largest group is 100 %. The share of a group and of
+/// a row is the part of the total of all groups. The flag of a group is `true` for a
+/// group that is only one row (for example "Uncategorised").
+pub fn grouped_horizontal_bars(groups: &[(BarGroup, bool)], fmt: Formatter<'_>) -> Vec<HBarGroup> {
+    let largest = groups.iter().map(|((_, v, _), _)| *v).max().unwrap_or(0);
+    let total: i64 = groups.iter().map(|((_, v, _), _)| *v).sum();
+    let bar = |label: &str, value: i64| HBar {
+        label: label.to_string(),
+        value_text: fmt(value as f64),
+        percent: if largest != 0 { value as f64 / largest as f64 * 100.0 } else { 0.0 },
+        share: if total != 0 { value as f64 / total as f64 * 100.0 } else { 0.0 },
+    };
+    groups
+        .iter()
+        .map(|((label, value, rows), single)| HBarGroup {
+            bar: bar(label, *value),
+            rows: rows.iter().map(|(l, v)| bar(l, *v)).collect(),
+            single: *single,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

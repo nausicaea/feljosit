@@ -28,18 +28,26 @@
 
 <section class="card">
   <h2>Spending by category</h2>
-  {% if spending_rows %}
+  {% if spending_groups %}
   <table class="hbars">
+    {% for group in spending_groups %}
     <tbody>
-    {% for row in spending_rows %}
-      <tr>
+      <tr class="{{ 'single' if group.single else 'group-row' }}">
+        <th scope="{{ 'row' if group.single else 'rowgroup' }}">{{ group.bar.label }}</th>
+        <td class="barcell"><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect class="bar-expense" x="0" y="0" width="{{ group.bar.percent|fixed(2) }}" height="10" rx="1"/></svg></td>
+        <td class="num">{{ group.bar.value_text }}</td>
+        <td class="num small">{{ group.bar.share|pct(1) }}</td>
+      </tr>
+      {% for row in group.rows %}
+      <tr class="sub">
         <th scope="row">{{ row.label }}</th>
         <td class="barcell"><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect class="bar-expense" x="0" y="0" width="{{ row.percent|fixed(2) }}" height="10" rx="1"/></svg></td>
         <td class="num">{{ row.value_text }}</td>
         <td class="num small">{{ row.share|pct(1) }}</td>
       </tr>
-    {% endfor %}
+      {% endfor %}
     </tbody>
+    {% endfor %}
     <tfoot><tr><th scope="row">Total</th><td></td><td class="num">{{ spending_total | money }}</td><td></td></tr></tfoot>
   </table>
   {% else %}<p>No expenses in this period.</p>{% endif %}

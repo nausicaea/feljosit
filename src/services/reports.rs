@@ -24,7 +24,21 @@ pub struct MonthFlow {
 pub struct CategoryTotal {
     pub category_id: Option<i64>,
     pub name: String,
+    /// The ID of the category group. `None` for "Uncategorised".
+    pub group_id: Option<i64>,
+    /// The name of the category group. "Uncategorised" for "Uncategorised".
+    pub group: String,
     pub total: i64,
+}
+
+/// The spending of a category group and of its categories.
+#[derive(Debug, Clone, Serialize)]
+pub struct GroupTotal {
+    pub name: String,
+    pub total: i64,
+    /// The categories of the group, largest first. Empty for "Uncategorised".
+    pub categories: Vec<CategoryTotal>,
+    pub uncategorised: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -119,21 +133,30 @@ pub fn spending_by_category(
     end: Date,
 ) -> Result<Vec<CategoryTotal>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT t.category_id, c.name, sum(t.amount_minor) \
+        "SELECT t.category_id, c.name, g.id, g.name, sum(t.amount_minor) \
          FROM transactions t JOIN accounts a ON t.account_id = a.id \
          LEFT OUTER JOIN categories c ON t.category_id = c.id \
+         LEFT OUTER JOIN category_groups g ON c.group_id = g.id \
          WHERE {BUDGET_TX_FILTER} AND {SPENDING_FILTER} GROUP BY t.category_id, c.name"
     ))?;
     let rows = stmt.query_map(params![user_id, date_text(start), date_text(end)], |row| {
-        Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<i64>>(2)?))
+        Ok((
+            row.get::<_, Option<i64>>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<i64>>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, Option<i64>>(4)?,
+        ))
     })?;
     let mut totals = Vec::new();
     for row in rows {
-        let (category_id, name, total) = row?;
+        let (category_id, name, group_id, group, total) = row?;
         if let Some(total) = total.filter(|t| *t < 0) {
             totals.push(CategoryTotal {
                 category_id,
                 name: name.unwrap_or_else(|| "Uncategorised".into()),
+                group_id,
+                group: group.unwrap_or_else(|| "Uncategorised".into()),
                 total: -total,
             });
         }
@@ -141,6 +164,48 @@ pub fn spending_by_category(
     // A stable sort, largest first (as Python's `sorted(..., reverse=True)`).
     totals.sort_by_key(|t| std::cmp::Reverse(t.total));
     Ok(totals)
+}
+
+/// The spending of each category group, largest first. The categories of a group are
+/// largest first too.
+///
+/// `categories` is the result of [`spending_by_category`]. "Uncategorised" is a group
+/// without categories.
+pub fn spending_by_group(categories: &[CategoryTotal]) -> Vec<GroupTotal> {
+    let mut groups: Vec<(Option<i64>, GroupTotal)> = Vec::new();
+    for category in categories {
+        let uncategorised = category.category_id.is_none();
+        let index = match groups
+            .iter()
+            .position(|(id, g)| *id == category.group_id && g.uncategorised == uncategorised)
+        {
+            Some(index) => index,
+            None => {
+                groups.push((
+                    category.group_id,
+                    GroupTotal {
+                        name: category.group.clone(),
+                        total: 0,
+                        categories: Vec::new(),
+                        uncategorised,
+                    },
+                ));
+                groups.len() - 1
+            }
+        };
+        let group = &mut groups[index].1;
+        group.total += category.total;
+        if !uncategorised {
+            group.categories.push(category.clone());
+        }
+    }
+    let mut groups: Vec<GroupTotal> = groups.into_iter().map(|(_, g)| g).collect();
+    for group in &mut groups {
+        group.categories.sort_by_key(|c| std::cmp::Reverse(c.total));
+    }
+    // A stable sort: for the same total, the group with the largest category is first.
+    groups.sort_by_key(|g| std::cmp::Reverse(g.total));
+    groups
 }
 
 pub fn summary(flows: &[MonthFlow]) -> Summary {

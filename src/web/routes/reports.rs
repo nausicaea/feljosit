@@ -239,10 +239,14 @@ pub fn reports_page(ctx: &mut Ctx<'_>) -> Result<Response> {
     );
     let spending = reports::spending_by_category(ctx.db, auth.user.id, start, end)?;
     let money_fmt = |v: f64| format_minor(v.trunc() as i64, &currency, false);
-    let spending_rows = charts::horizontal_bars(
-        &spending.iter().take(15).map(|s| (s.name.clone(), s.total)).collect::<Vec<_>>(),
-        &money_fmt,
-    );
+    let groups: Vec<(charts::BarGroup, bool)> = reports::spending_by_group(&spending)
+        .into_iter()
+        .map(|g| {
+            let rows = g.categories.iter().map(|c| (c.name.clone(), c.total)).collect();
+            ((g.name, g.total, rows), g.uncategorised)
+        })
+        .collect();
+    let spending_groups = charts::grouped_horizontal_bars(&groups, &money_fmt);
     let mut worth_charts = Vec::new();
     for (cur, series) in reports::net_worth(ctx.db, auth.user.id, start, end)? {
         let fmt = axis_formatter(&cur);
@@ -259,7 +263,7 @@ pub fn reports_page(ctx: &mut Ctx<'_>) -> Result<Response> {
         keep => Value::from_pairs(Vec::<(String, String)>::new()),
         flows => crate::web::ser(&flows),
         flow_chart => crate::web::ser(&flow_chart),
-        spending_rows => crate::web::ser(&spending_rows),
+        spending_groups => crate::web::ser(&spending_groups),
         spending_total => spending.iter().map(|s| s.total).sum::<i64>(),
         summary => crate::web::ser(reports::summary(&flows)),
         worth_charts => Value::from_pairs(worth_charts),
