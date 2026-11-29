@@ -6,6 +6,7 @@ mod budget;
 mod categories;
 mod imports;
 pub mod reports;
+pub mod theme;
 mod transactions;
 
 use super::{AppError, Ctx, Response, Result, parse_int};
@@ -31,6 +32,7 @@ pub fn dispatch(ctx: &mut Ctx<'_>) -> Result<Response> {
         (["logout"], _, true) => auth::logout(ctx),
         (["settings"], true, _) => auth::settings_page(ctx),
         (["settings", "password"], _, true) => auth::change_password(ctx),
+        (["theme"], _, true) => theme::set_theme(ctx),
 
         (["budget"], true, _) => budget::budget_page(ctx),
         (["budget", "assign"], _, true) => budget::assign(ctx),
@@ -84,6 +86,7 @@ fn known_path(segments: &[&str]) -> bool {
             | ["logout"]
             | ["settings"]
             | ["settings", "password"]
+            | ["theme"]
             | ["budget"]
             | ["budget", "assign"]
             | ["accounts"]

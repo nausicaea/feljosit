@@ -20,6 +20,8 @@ pub use http::{Cookie, Params, Request, Response, Upload};
 pub const SESSION_COOKIE: &str = "feljosit_session";
 pub const LOGIN_CSRF_COOKIE: &str = "feljosit_login_csrf";
 pub const SETUP_CSRF_COOKIE: &str = "feljosit_setup_csrf";
+/// The colour theme: "light" or "dark". No cookie: the setting of the operating system.
+pub const THEME_COOKIE: &str = "feljosit_theme";
 /// The only pages for a user with a temporary password (ADR-0024).
 const PASSWORD_CHANGE_PATHS: &[&str] = &["/settings", "/settings/password", "/logout"];
 /// Space for form fields in addition to the uploaded file.
@@ -313,6 +315,12 @@ impl Ctx<'_> {
             flash => flash.map(|(message, error)| vec![Value::from(message), Value::from(error)]),
             budget_currency => self.settings().budget_currency.clone(),
             request_path => self.req.path.clone(),
+            request_target => if self.req.query.is_empty() {
+                self.req.path.clone()
+            } else {
+                format!("{}?{}", self.req.path, self.req.query)
+            },
+            theme => routes::theme::current(self),
         };
         let template = self.app.templates.get_template(name)?;
         let html = template.render(minijinja::context! { ..page, ..base })?;

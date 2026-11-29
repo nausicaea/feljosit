@@ -410,6 +410,21 @@ location), the shop has more than one row.
 
 All your other sessions close.
 
+## Procedure: select the colour theme
+
+1. Go to the bottom of a page.
+2. In "Theme", select one of these values:
+   - "Automatic": the application uses the setting of your operating system or
+     browser. This is the default.
+   - "Light".
+   - "Dark".
+
+The page changes at once. Without JavaScript, click "Apply".
+
+The browser keeps the theme for one year. The theme is the same for all users of
+the browser, and the login page uses it too. A different browser or computer has
+its own theme.
+
 ## Procedure: reset a forgotten password
 
 On a family server, ask the operator. The operator sets a temporary password.

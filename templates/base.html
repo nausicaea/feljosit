@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en"{% if theme %} data-theme="{{ theme }}"{% endif %}>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -37,6 +37,17 @@
   {% endif %}
   {% block content %}{% endblock %}
 </main>
-<footer>Feljosit {{ version }} · Your data stays on the computer of the server.</footer>
+<footer>
+  <p>Feljosit {{ version }} · Your data stays on the computer of the server.</p>
+  <form method="post" action="/theme" class="theme-form">
+    <input type="hidden" name="return_to" value="{{ request_target }}">
+    <label>Theme
+      <select name="theme" data-autosubmit-change>
+        {% for value, label in [('auto', 'Automatic'), ('light', 'Light'), ('dark', 'Dark')] %}<option value="{{ value }}" {% if (theme or 'auto') == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    <noscript><button type="submit">Apply</button></noscript>
+  </form>
+</footer>
 </body>
 </html>
