@@ -196,6 +196,10 @@ list and do the change again.
    "Search", an amount in "Minimum amount" or "Maximum amount", or a date in
    "From" or "To". Then click "Filter".
 
+To see the transactions of one calendar year, click the year below the filters.
+The current year is first. The link sets "From" and "To" to the first and the last
+day of the year, and keeps the other filters.
+
 The date filter uses the booking date. It includes the two dates. If you type only
 "From", the list shows the transactions from that date. If you type only "To", the
 list shows the transactions until that date.
@@ -308,6 +312,8 @@ a different category, or the next month has less money to assign.
 Click "Reports". Select the period:
 
 - Click a preset period (3, 6, 12 or 24 months). A preset period includes the current month.
+- Or, click "This year". The period starts on 1 January of the current year and includes the current month.
+- Or, click a year below the preset periods, for example "2025". The period is the full calendar year. The page shows the years before the current year that have transactions.
 - Or, click "All". The period starts in the month of your first transaction and includes the current month. If your transactions are more than 20 years old, the page shows only the last 20 years.
 - Or, type the dates in "From" and "To" and click "Show". The two dates are included. The maximum period is 20 years.
 
@@ -359,8 +365,8 @@ of this category in this period". The transaction list then has the same categor
 and the same dates as the report.
 
 NOTE: The period "12 months" is not the calendar year. It is the current month and
-the 11 months before it. To see only one calendar year, type the first and the
-last day of the year in "From" and "To", and then click "Show".
+the 11 months before it. To see only the current calendar year, click "This year".
+To see an earlier calendar year, click the year.
 
 The report uses the same transactions as "Spending by category" on the overview:
 expense categories and uncategorised outflows of budget accounts, without

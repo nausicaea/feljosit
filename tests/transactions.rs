@@ -382,6 +382,34 @@ fn date_filter() {
 }
 
 #[test]
+fn calendar_year_links() {
+    let test = TestApp::new();
+    let (mut http, _) = test.anna();
+    let year = feljosit::dates::year(feljosit::dates::today());
+    test.app.with_db(|conn| {
+        let user = User::by_username(conn, "anna").unwrap().unwrap();
+        let private = plain_account(conn, &user, "Private", AccountType::Checking, "CHF");
+        manual_tx(conn, &private, date(year - 2, 6, 1), -100, None);
+        manual_tx(conn, &private, date(year, 1, 1), -200, None);
+    });
+    let page = http.get("/transactions?direction=outflow").text();
+    // The newest year is first. The years without transactions between them are included.
+    let links: Vec<String> = (0..3)
+        .map(|i| {
+            let y = year - i;
+            format!(
+                r#"<a href="/transactions?from={y}-01-01&amp;to={y}-12-31&amp;direction=outflow" >{y}</a>"#
+            )
+        })
+        .collect();
+    let positions: Vec<usize> = links.iter().map(|l| page.find(l.as_str()).expect(l)).collect();
+    assert!(positions.windows(2).all(|w| w[0] < w[1]));
+    let page = http.get(&format!("/transactions?from={y}-01-01&to={y}-12-31", y = year - 2)).text();
+    assert!(page.contains(&format!(r#"aria-current="page">{}</a>"#, year - 2)));
+    assert!(page.contains("1 transactions."));
+}
+
+#[test]
 fn invalid_date_filter() {
     let (_test, mut http, _, _) = bulk_setup();
     assert_eq!(http.get("/transactions?from=abc").status, 422);

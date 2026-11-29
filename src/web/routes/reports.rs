@@ -15,6 +15,8 @@ const PERIODS: &[(&str, i32, &str)] =
     &[("3m", 3, "3 months"), ("6m", 6, "6 months"), ("12m", 12, "12 months"), ("24m", 24, "24 months")];
 /// The period from the month of the first transaction to the current month.
 const ALL_PERIOD: &str = "all";
+/// The current calendar year, from 1 January to the end of the current month.
+const YEAR_PERIOD: &str = "year";
 const DEFAULT_PERIOD: &str = "12m";
 /// The maximum length of a custom period (20 years). This limits the size of the charts.
 pub const MAX_MONTHS: i32 = 240;
@@ -29,11 +31,32 @@ fn max_date() -> Date {
 }
 
 fn period_labels() -> Value {
-    Value::from_pairs(PERIODS.iter().map(|(k, _, l)| (*k, *l)).chain([(ALL_PERIOD, "All")]))
+    Value::from_pairs(
+        PERIODS.iter().map(|(k, _, l)| (*k, *l)).chain([(YEAR_PERIOD, "This year"), (ALL_PERIOD, "All")]),
+    )
 }
 
 fn is_period(value: &str) -> bool {
-    value == ALL_PERIOD || PERIODS.iter().any(|(k, ..)| *k == value)
+    value == ALL_PERIOD || value == YEAR_PERIOD || PERIODS.iter().any(|(k, ..)| *k == value)
+}
+
+/// The first and the last day of a calendar year.
+pub fn year_range(year: i32) -> (Date, Date) {
+    (crate::dates::ymd(year, 1, 1).expect("valid"), crate::dates::ymd(year, 12, 31).expect("valid"))
+}
+
+/// The calendar years with transactions, and the current year. The newest year is
+/// first. The list has a maximum of [`MAX_MONTHS`] / 12 years.
+pub fn calendar_years(data_range: Option<(Date, Date)>, today: Date) -> Vec<i32> {
+    let current = dates::year(today);
+    let (first, last) = match data_range {
+        Some((first, last)) => {
+            (dates::year(first).min(current), dates::year(last.min(max_date())).max(current))
+        }
+        None => (current, current),
+    };
+    let first = first.max(dates::year(min_date())).max(last - (MAX_MONTHS / 12 - 1));
+    (first..=last).rev().collect()
 }
 
 fn today() -> Date {
@@ -42,8 +65,11 @@ fn today() -> Date {
 
 /// The range of a preset period: the last full months, including the current month.
 fn preset_range(period: &str, today: Date) -> (Date, Date) {
-    let months = PERIODS.iter().find(|(k, ..)| *k == period).map_or(12, |(_, m, _)| *m);
     let end_month = month_start(today);
+    if period == YEAR_PERIOD {
+        return (year_range(dates::year(today)).0, last_day_of_month(end_month));
+    }
+    let months = PERIODS.iter().find(|(k, ..)| *k == period).map_or(12, |(_, m, _)| *m);
     (add_months(end_month, -(months - 1)), last_day_of_month(end_month))
 }
 
@@ -103,6 +129,8 @@ struct ReportPeriod {
     shortened: bool,
     form_from: String,
     form_to: String,
+    /// The calendar years before the current year, for the links of full years.
+    years: Vec<i32>,
 }
 
 impl ReportPeriod {
@@ -119,7 +147,23 @@ impl ReportPeriod {
 
     fn context(&self) -> Value {
         let period = self.period.clone().unwrap_or_else(|| DEFAULT_PERIOD.into());
-        let label = PERIODS.iter().find(|(k, ..)| *k == period).map_or("All", |(_, _, l)| l);
+        let label = match period.as_str() {
+            YEAR_PERIOD => "This year",
+            _ => PERIODS.iter().find(|(k, ..)| *k == period).map_or("All", |(_, _, l)| l),
+        };
+        let years: Vec<Value> = self
+            .years
+            .iter()
+            .map(|y| {
+                let (start, end) = year_range(*y);
+                context! {
+                    year => y,
+                    from => crate::dates::format(start, "%Y-%m-%d"),
+                    to => crate::dates::format(end, "%Y-%m-%d"),
+                    current => self.period.is_none() && self.start == start && self.end == end,
+                }
+            })
+            .collect();
         context! {
             period => self.period.clone(),
             period_label => label,
@@ -133,6 +177,7 @@ impl ReportPeriod {
             start => crate::dates::format(self.start, "%Y-%m-%d"),
             end => crate::dates::format(self.end, "%Y-%m-%d"),
             period_query => self.query(),
+            years => years,
         }
     }
 
@@ -142,7 +187,7 @@ impl ReportPeriod {
 }
 
 fn resolve_period(ctx: &Ctx<'_>, auth: &Auth) -> Result<ReportPeriod> {
-    let mut period = ctx.query.text("period", 3)?;
+    let mut period = ctx.query.text("period", 10)?;
     let date_from = ctx
         .query
         .get("from")
@@ -172,10 +217,10 @@ fn resolve_period(ctx: &Ctx<'_>, auth: &Auth) -> Result<ReportPeriod> {
             }
         }
     }
+    let data_range = reports::transaction_date_range(ctx.db, auth.user.id)?;
     let (start, end) = match range {
         Some(r) => r,
         None if period == ALL_PERIOD => {
-            let data_range = reports::transaction_date_range(ctx.db, auth.user.id)?;
             let (s, e, short) = all_range(data_range, today);
             shortened = short;
             (s, e)
@@ -191,6 +236,7 @@ fn resolve_period(ctx: &Ctx<'_>, auth: &Auth) -> Result<ReportPeriod> {
         shortened,
         form_from: date_from.map_or_else(|| iso(start), iso),
         form_to: date_to.map_or_else(|| iso(end), iso),
+        years: calendar_years(data_range, today).into_iter().filter(|y| *y < dates::year(today)).collect(),
     })
 }
 
@@ -438,6 +484,25 @@ mod tests {
         let (start, _, shortened) = all_range(Some((d(1990, 1, 1), d(2026, 5, 1))), today);
         assert!(shortened);
         assert_eq!(start, d(2006, 12, 1));
+    }
+
+    #[test]
+    fn this_year() {
+        assert_eq!(preset_range(YEAR_PERIOD, d(2026, 11, 26)), (d(2026, 1, 1), d(2026, 11, 30)));
+        assert_eq!(preset_range(YEAR_PERIOD, d(2026, 1, 1)), (d(2026, 1, 1), d(2026, 1, 31)));
+        assert_eq!(year_range(2025), (d(2025, 1, 1), d(2025, 12, 31)));
+    }
+
+    #[test]
+    fn years() {
+        let today = d(2026, 11, 26);
+        assert_eq!(calendar_years(None, today), vec![2026]);
+        assert_eq!(calendar_years(Some((d(2024, 3, 1), d(2026, 2, 1))), today), vec![2026, 2025, 2024]);
+        // A transaction in the next year.
+        assert_eq!(calendar_years(Some((d(2026, 3, 1), d(2027, 1, 2))), today), vec![2027, 2026]);
+        // A maximum of 20 years.
+        let years = calendar_years(Some((d(1950, 1, 1), d(2026, 1, 1))), today);
+        assert_eq!((years.len(), years[0], years[19]), (20, 2026, 2007));
     }
 
     #[test]

@@ -45,6 +45,10 @@
   {% if filters_active %}<a href="/transactions{{ '?' ~ display_query if display_query }}">Remove the filters</a>{% endif %}
 </form>
 
+<nav class="tabs" aria-label="Calendar year">
+  {% for y in years %}<a href="{{ y.href }}" {% if y.current %}aria-current="page"{% endif %}>{{ y.year }}</a>{% endfor %}
+</nav>
+
 {% if filter_error %}<p class="flash error" role="alert">{{ filter_error }}</p>{% endif %}
 <p class="hint">{{ total }} transactions. The amount filter compares the amount without its sign.</p>
 {% if transactions %}

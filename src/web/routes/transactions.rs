@@ -7,6 +7,7 @@ use minijinja::value::Value;
 use rusqlite::types::Value as SqlValue;
 
 use super::redirect;
+use super::reports::{calendar_years, year_range};
 use crate::dates::Date;
 use crate::db::date_text;
 use crate::iban::normalise_iban;
@@ -434,6 +435,23 @@ pub fn transactions_page(ctx: &mut Ctx<'_>) -> Result<Response> {
         .iter()
         .map(|a| context! { id => a.id, name => a.name.clone(), closed => a.closed })
         .collect();
+    // A link for each calendar year. The link keeps the other filters.
+    let other_params: Vec<(String, String)> =
+        all_params.iter().filter(|(k, _)| k != "from" && k != "to").cloned().collect();
+    let data_range = crate::services::reports::transaction_date_range(ctx.db, auth.user.id)?;
+    let years: Vec<Value> = calendar_years(data_range, crate::dates::today())
+        .into_iter()
+        .map(|year| {
+            let (start, end) = year_range(year);
+            let mut pairs = vec![("from".to_string(), date_text(start)), ("to".to_string(), date_text(end))];
+            pairs.extend(other_params.iter().cloned());
+            context! {
+                year => year,
+                href => format!("/transactions?{}", urlencode_pairs(&pairs)),
+                current => found.date_from == date_text(start) && found.date_to == date_text(end),
+            }
+        })
+        .collect();
     let filter_params = Value::from_pairs(found.params.iter().map(|(k, v)| (k.clone(), v.clone())));
     ctx.render(
         Some(&auth),
@@ -466,6 +484,7 @@ pub fn transactions_page(ctx: &mut Ctx<'_>) -> Result<Response> {
             date_to => found.date_to,
             filter_error => found.error,
             filter_params => filter_params,
+            years => years,
             selectable => selectable,
             today => crate::dates::format(crate::dates::today(), "%Y-%m-%d"),
         },

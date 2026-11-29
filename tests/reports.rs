@@ -372,6 +372,33 @@ fn category_report_page() {
 }
 
 #[test]
+fn calendar_year_periods() {
+    let (test, mut http, cats) = page_setup("Migros");
+    let year = feljosit::dates::year(feljosit::dates::today());
+    let previous = year - 1;
+    test.app.with_db(|conn| {
+        let user = feljosit::models::User::by_username(conn, "anna").unwrap().unwrap();
+        let account = feljosit::services::accounts::list_accounts(conn, user.id, false).unwrap().remove(0);
+        spend(conn, &account, date(previous, 3, 1), -50000, Some(cats["Groceries"]), "Coop");
+    });
+    let page = http.get("/reports?period=year").text();
+    assert!(page.contains(r#"href="/reports?period=year" aria-current="page">This year</a>"#), "{page}");
+    assert!(page.contains(&format!("01.01.{year} to ")));
+    assert!(!page.contains("500.00")); // The transaction of the year before.
+    let link = format!(
+        r#"href="/reports/categories?from={previous}-01-01&amp;to={previous}-12-31&amp;sort=budget""#
+    );
+    let page = http.get("/reports/categories?period=year").text();
+    assert!(page.contains(&link));
+    // The current year is "This year", not a link of a full year.
+    assert!(!page.contains(&format!("from={year}-01-01&amp;to={year}-12-31")));
+    let page = http.get(&format!("/reports/categories?from={previous}-01-01&to={previous}-12-31")).text();
+    assert!(page.contains(&format!(r#"{link} aria-current="page""#)));
+    assert!(page.contains(&format!("01.01.{previous} to 31.12.{previous}")));
+    assert!(page.contains("500.00"));
+}
+
+#[test]
 fn compare_counterparties() {
     let (conn, user, account, cats) = setup();
     let (groceries, eating_out) = (cats["Groceries"], cats["Eating out"]);
