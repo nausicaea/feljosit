@@ -14,6 +14,8 @@
   --zero-bg: #eceff3;
   --income: #2f7d5b;
   --expense: #c8553d;
+  /* The bars of the categories below a group in "Spending by category". */
+  --expense-sub: #e8a998;
   --series: #2b5fab;
   /* Strength of the heat levels in the category report (percent of --expense). */
   --heat-1: 10%;
@@ -41,6 +43,7 @@
     --zero-bg: #262d36;
     --income: #5fd394;
     --expense: #ff8a6a;
+    --expense-sub: #8f4a3b;
     --series: #7aa7ff;
     --heat-1: 24%;
     --heat-2: 34%;
@@ -192,10 +195,10 @@ ul.plain li { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .hbars th { width: 30%; font-weight: 400; }
 .hbars .barcell { width: 45%; vertical-align: middle; }
 .hbars svg { width: 100%; height: 14px; display: block; }
-.hbars .group-row th, .hbars .group-row td { font-weight: 600; }
+.hbars .group-row th, .hbars .group-row td { font-weight: 600; background: var(--zero-bg); }
 .hbars tbody + tbody tr:first-child > * { border-top: 1px solid var(--border); }
 .hbars .sub th { padding-left: 1.25rem; }
-.hbars .sub rect { opacity: 0.6; }
+.hbars .sub rect { fill: var(--expense-sub); }
 .hbars .num { white-space: nowrap; }
 details { margin-top: 12px; }
 
