@@ -1,6 +1,6 @@
 [package]
 name = "feljosit"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Local-first personal budgeting for the Swiss financial sector, with ISO 20022 camt.053 import."

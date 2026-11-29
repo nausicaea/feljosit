@@ -2,6 +2,18 @@
 
 All important changes are in this file. Commitizen updates it with `cz bump`.
 
+## v0.5.0 (2026-11-29)
+
+### Feat
+
+- **reports**: show the category groups in "Spending by category" (#36)
+- **transactions**: add date range filtering to transactions list (#35)
+- **container**: add signed container image and graceful shutdown on SIGTERM/SIGINT (#33)
+
+### Fix
+
+- **server**: install the stop handler before the server is ready (#34)
+
 ## v0.4.1 (2026-11-26)
 
 ### Fix
