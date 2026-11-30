@@ -5,7 +5,8 @@ use minijinja::context;
 use super::redirect;
 use crate::services::{Error as ServiceError, users};
 use crate::web::{
-    AppError, Cookie, Ctx, LOGIN_CSRF_COOKIE, ParamsExt, Response, Result, SESSION_COOKIE, SETUP_CSRF_COOKIE,
+    App, AppError, Cookie, Ctx, LOGIN_CSRF_COOKIE, ParamsExt, Request, Response, Result, SESSION_COOKIE,
+    SETUP_CSRF_COOKIE,
 };
 
 /// A page with a form that is not in a login session: the login and the setup page.
@@ -49,29 +50,86 @@ pub fn login_form(ctx: &mut Ctx<'_>) -> Result<Response> {
     login_page(ctx, None, 200)
 }
 
-pub fn login(ctx: &mut Ctx<'_>) -> Result<Response> {
-    let form = ctx.form()?;
-    let username = form.required("username", 64)?;
-    let password = form.required("password", 1024)?;
-    if !form_token_ok(ctx, LOGIN_CSRF_COOKIE)? {
-        return login_page(ctx, Some("The form expired. Try again."), 400);
-    }
-    let Some(user) = users::authenticate(ctx.db, &username, &password, &ctx.client_key())? else {
-        // The handler returns normally: the failed-login counter is kept.
-        return login_page(ctx, Some("The username or the password is not correct."), 401);
-    };
-    let new = users::start_session(ctx.db, user.id, ctx.settings().session_lifetime_seconds)?;
-    let target = if user.must_change_password { "/settings" } else { "/budget" };
-    let mut response = Response::redirect(target);
-    ctx.session_cookie(&mut response, &new.token);
-    response.delete_cookie(LOGIN_CSRF_COOKIE, "/login", ctx.settings().secure_cookies);
-    Ok(response)
+/// The result of step 1 of a login.
+enum LoginStep {
+    /// The response is ready (for example the form expired).
+    Done(Response),
+    /// Calculate the hash.
+    Verify { attempt: users::LoginAttempt, password: String, client: String },
 }
 
+/// Log in (`POST /login`) in three steps:
+///
+/// 1. With the database: check the form, take one attempt of the client
+///    ([`crate::web::limits::LoginLimiter`]) and find the hash to verify.
+/// 2. Without the database lock: calculate the Argon2 hash. A maximum of
+///    [`crate::web::limits::MAX_CONCURRENT_HASHES`] logins do this at the same time.
+/// 3. With the database: record the result and start the session.
+///
+/// Thus the slow hash does not stop the other requests.
+pub(crate) fn login(app: &App, req: &Request) -> Response {
+    let step = app.in_transaction(req, |ctx| {
+        let form = ctx.form()?;
+        let username = form.required("username", 64)?;
+        let password = form.required("password", 1024)?;
+        if !form_token_ok(ctx, LOGIN_CSRF_COOKIE)? {
+            return Ok(LoginStep::Done(login_page(ctx, Some("The form expired. Try again."), 400)?));
+        }
+        let client = ctx.client_key();
+        if !ctx.app.login_limiter.take(&client) {
+            let message =
+                "There were too many failed logins from this device. Wait one minute and try again.";
+            return Ok(LoginStep::Done(login_page(ctx, Some(message), 429)?));
+        }
+        let attempt = users::prepare_login(ctx.db, &username, &password, &client)?;
+        Ok(LoginStep::Verify { attempt, password, client })
+    });
+    let (attempt, password, client) = match step {
+        Ok(LoginStep::Verify { attempt, password, client }) => (attempt, password, client),
+        Ok(LoginStep::Done(response)) | Err(response) => return response,
+    };
+    let Some(permit) = app.hash_gate.enter() else {
+        app.login_limiter.give_back(&client);
+        return Response::text(503, "Too many logins at the same time. Try again.");
+    };
+    let verified = users::verify_login(attempt, &password);
+    drop(permit);
+    app.in_transaction(req, |ctx| {
+        let Some(user) = users::finish_login(ctx.db, verified, &client)? else {
+            // The closure returns normally: the failed-login counter is kept.
+            return login_page(ctx, Some("The username or the password is not correct."), 401);
+        };
+        ctx.app.login_limiter.give_back(&client);
+        // End the earlier session of this browser, if there is one.
+        if let Some(old) = ctx.req.cookie(SESSION_COOKIE) {
+            users::end_session(ctx.db, &old)?;
+        }
+        let new = users::start_session(ctx.db, user.id, ctx.settings().session_lifetime_seconds)?;
+        let target = if user.must_change_password { "/settings" } else { "/budget" };
+        let mut response = Response::redirect(target);
+        ctx.session_cookie(&mut response, &new.token);
+        response.delete_cookie(LOGIN_CSRF_COOKIE, "/login", ctx.settings().secure_cookies);
+        Ok(response)
+    })
+    .unwrap_or_else(|response| response)
+}
+
+/// Headers that a reverse proxy adds. A request with one of them did not come
+/// directly from the browser.
+const PROXY_HEADERS: &[&str] = &["forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip"];
+
 /// True if the request comes from this computer: the connection comes from a loopback
-/// address, and the `Host` header is a loopback name. A reverse proxy on this computer
-/// also connects from a loopback address, but it sends the public host name.
+/// address, and the `Host` header is a loopback name.
+///
+/// A reverse proxy on this computer also connects from a loopback address. It can
+/// send a `Host` header from the client without a change. Thus a request from a
+/// trusted proxy, or with a header of a proxy, is not local.
 fn local_request(ctx: &Ctx<'_>) -> bool {
+    let from_proxy =
+        ctx.req.peer.is_some_and(|ip| ctx.settings().trusted_proxies.iter().any(|net| net.contains(ip)));
+    if from_proxy || PROXY_HEADERS.iter().any(|name| ctx.req.header(name).is_some()) {
+        return false;
+    }
     let host = ctx.req.header("host").unwrap_or("").to_lowercase();
     let name = match host.strip_prefix('[') {
         Some(rest) => rest.split(']').next().unwrap_or("").to_string(),

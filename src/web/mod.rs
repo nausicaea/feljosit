@@ -2,6 +2,7 @@
 
 pub mod charts;
 pub mod http;
+pub mod limits;
 pub mod render;
 pub mod routes;
 pub mod server;
@@ -24,8 +25,11 @@ pub const SETUP_CSRF_COOKIE: &str = "feljosit_setup_csrf";
 pub const THEME_COOKIE: &str = "feljosit_theme";
 /// The only pages for a user with a temporary password (ADR-0024).
 const PASSWORD_CHANGE_PATHS: &[&str] = &["/settings", "/settings/password", "/logout"];
-/// Space for form fields in addition to the uploaded file.
+/// Space for form fields in addition to the uploaded file. This is also the maximum
+/// size of the body of all requests except the upload of a statement.
 pub const FORM_OVERHEAD_BYTES: usize = 64 * 1024;
+/// The only path that accepts an uploaded file (with `POST`).
+const UPLOAD_PATH: &str = "/import";
 
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
     img-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; \
@@ -96,6 +100,10 @@ pub struct App {
     pub settings: Settings,
     conn: Mutex<Connection>,
     templates: Environment<'static>,
+    /// The limit for the Argon2 hashes of logins at the same time.
+    pub hash_gate: limits::HashGate,
+    /// The limit for the failed logins of each client.
+    pub login_limiter: limits::LoginLimiter,
 }
 
 /// The logged-in user and the login session.
@@ -118,7 +126,13 @@ impl App {
     /// Make the application. Upgrade the database schema first.
     pub fn new(settings: Settings, mut conn: Connection) -> std::result::Result<App, String> {
         crate::db::migrate(&mut conn)?;
-        Ok(App { settings, conn: Mutex::new(conn), templates: render::environment() })
+        Ok(App {
+            settings,
+            conn: Mutex::new(conn),
+            templates: render::environment(),
+            hash_gate: limits::HashGate::default(),
+            login_limiter: limits::LoginLimiter::default(),
+        })
     }
 
     /// Run a function with the database connection (for the command line and tests).
@@ -139,9 +153,14 @@ impl App {
         crate::net::client_address(req.peer, &forwarded, &self.settings.trusted_proxies)
     }
 
-    /// The maximum size of a request body.
-    pub fn max_body_bytes(&self) -> usize {
-        self.settings.max_upload_bytes + FORM_OVERHEAD_BYTES
+    /// The maximum size of the body of a request. Only the upload of a statement can
+    /// have a large body. Thus a client without a login cannot send large bodies.
+    pub fn max_body_bytes(&self, req: &Request) -> usize {
+        if req.method == "POST" && req.path == UPLOAD_PATH {
+            self.settings.max_upload_bytes + FORM_OVERHEAD_BYTES
+        } else {
+            FORM_OVERHEAD_BYTES
+        }
     }
 
     /// Handle one request.
@@ -167,8 +186,14 @@ impl App {
         response
     }
 
+    /// True if the request has exactly one `Host` header with an allowed name. A
+    /// request with two or more `Host` headers is refused (RFC 9112, section 3.2).
     fn host_allowed(&self, req: &Request) -> bool {
-        let host = req.header("host").unwrap_or("").to_lowercase();
+        let mut hosts = req.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("host"));
+        let (Some((_, host)), None) = (hosts.next(), hosts.next()) else {
+            return false;
+        };
+        let host = host.to_lowercase();
         let name = if let Some(rest) = host.strip_prefix('[') {
             rest.split(']').next().unwrap_or("").to_string()
         } else {
@@ -182,10 +207,10 @@ impl App {
         if !self.host_allowed(req) {
             return Response::text(400, "Invalid host header");
         }
+        let max = self.max_body_bytes(req);
         let declared = req.header("content-length");
-        let too_large = declared
-            .is_some_and(|d| d.parse::<usize>().map_or(true, |n| n > self.max_body_bytes()))
-            || req.body.len() > self.max_body_bytes();
+        let too_large =
+            declared.is_some_and(|d| d.parse::<usize>().map_or(true, |n| n > max)) || req.body.len() > max;
         if too_large {
             return Response::text(413, "Request body too large");
         }
@@ -194,21 +219,32 @@ impl App {
         {
             return Response::new(200, content_type, data.to_vec());
         }
+        // The login calculates the password hash without the database lock.
+        if req.method == "POST" && req.path == "/login" {
+            return routes::auth::login(self, req);
+        }
+        self.in_transaction(req, routes::dispatch).unwrap_or_else(|response| response)
+    }
+
+    /// Run `f` in a database transaction. The transaction is committed if `f` returns
+    /// `Ok`, else it is rolled back and the error becomes the response. The database
+    /// lock is kept only while `f` runs.
+    pub(crate) fn in_transaction<T>(
+        &self,
+        req: &Request,
+        f: impl FnOnce(&mut Ctx<'_>) -> Result<T>,
+    ) -> std::result::Result<T, Response> {
         let mut conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let tx = match conn.transaction() {
-            Ok(tx) => tx,
-            Err(error) => return internal_error(&error.to_string()),
-        };
+        let tx = conn.transaction().map_err(|error| internal_error(&error.to_string()))?;
         let mut ctx = Ctx { app: self, db: &tx, req, query: Params::from_query(&req.query), form: None };
-        let result = routes::dispatch(&mut ctx);
-        match result {
-            Ok(response) => match tx.commit() {
-                Ok(()) => response,
-                Err(error) => internal_error(&error.to_string()),
-            },
+        match f(&mut ctx) {
+            Ok(value) => {
+                tx.commit().map_err(|error| internal_error(&error.to_string()))?;
+                Ok(value)
+            }
             Err(error) => {
                 drop(tx);
-                error_response(error)
+                Err(error_response(error))
             }
         }
     }

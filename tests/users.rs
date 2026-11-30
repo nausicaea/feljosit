@@ -215,3 +215,45 @@ fn login_rehashes_old_parameters() {
     assert!(stored.starts_with("$argon2id$v=19$m=8,t=1,p=1$"));
     assert!(users::authenticate(&conn, "anna", "a long enough password", DEVICE).unwrap().is_some());
 }
+
+#[test]
+fn login_in_three_steps() {
+    let (conn, user) = database_with_user();
+    let attempt = users::prepare_login(&conn, "anna", PASSWORD, DEVICE).unwrap();
+    let verified = users::verify_login(attempt, PASSWORD);
+    let found = users::finish_login(&conn, verified, DEVICE).unwrap();
+    assert_eq!(found.map(|u| u.id), Some(user.id));
+}
+
+#[test]
+fn a_password_change_between_the_steps_stops_the_login() {
+    let (conn, user) = database_with_user();
+    let attempt = users::prepare_login(&conn, "anna", PASSWORD, DEVICE).unwrap();
+    // The hash is calculated without the database lock. Meanwhile the password changes.
+    users::change_password(&conn, user.id, "a completely new password").unwrap();
+    let verified = users::verify_login(attempt, PASSWORD);
+    assert!(users::finish_login(&conn, verified, DEVICE).unwrap().is_none());
+    // The old password was correct: this is not a failed login.
+    assert_eq!(scalar::<i64>(&conn, "SELECT failed_logins FROM users"), 0);
+}
+
+#[test]
+fn a_lock_between_the_steps_stops_the_login() {
+    let (conn, _) = database_with_user();
+    let attempt = users::prepare_login(&conn, "anna", PASSWORD, DEVICE).unwrap();
+    fail(&conn, DEVICE, 5);
+    let verified = users::verify_login(attempt, PASSWORD);
+    assert!(users::finish_login(&conn, verified, DEVICE).unwrap().is_none());
+}
+
+#[test]
+fn unknown_and_locked_users_record_nothing() {
+    let (conn, _) = database_with_user();
+    for username in ["nobody", "anna"] {
+        let attempt = users::prepare_login(&conn, username, "wrong", DEVICE).unwrap();
+        let verified = users::verify_login(attempt, "wrong");
+        assert!(users::finish_login(&conn, verified, DEVICE).unwrap().is_none());
+    }
+    // Only the failure of "anna" is recorded.
+    assert_eq!(scalar::<i64>(&conn, "SELECT failed_logins FROM users"), 1);
+}

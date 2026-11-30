@@ -360,7 +360,7 @@ fn read_body(
             }
             match value.parse::<usize>() {
                 // App::handle refuses the request from the header. Do not read the body.
-                Ok(n) if n <= app.max_body_bytes() => n,
+                Ok(n) if n <= app.max_body_bytes(req) => n,
                 _ => return Ok(()),
             }
         }
