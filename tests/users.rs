@@ -230,7 +230,7 @@ fn a_password_change_between_the_steps_stops_the_login() {
     let (conn, user) = database_with_user();
     let attempt = users::prepare_login(&conn, "anna", PASSWORD, DEVICE).unwrap();
     // The hash is calculated without the database lock. Meanwhile the password changes.
-    users::change_password(&conn, user.id, "a completely new password").unwrap();
+    users::change_password(&conn, user.id, &users::random_token()).unwrap();
     let verified = users::verify_login(attempt, PASSWORD);
     assert!(users::finish_login(&conn, verified, DEVICE).unwrap().is_none());
     // The old password was correct: this is not a failed login.
@@ -247,11 +247,12 @@ fn a_lock_between_the_steps_stops_the_login() {
 }
 
 #[test]
-fn unknown_and_locked_users_record_nothing() {
+fn only_failures_of_known_users_are_recorded() {
     let (conn, _) = database_with_user();
+    let wrong = users::random_token();
     for username in ["nobody", "anna"] {
-        let attempt = users::prepare_login(&conn, username, "wrong", DEVICE).unwrap();
-        let verified = users::verify_login(attempt, "wrong");
+        let attempt = users::prepare_login(&conn, username, &wrong, DEVICE).unwrap();
+        let verified = users::verify_login(attempt, &wrong);
         assert!(users::finish_login(&conn, verified, DEVICE).unwrap().is_none());
     }
     // Only the failure of "anna" is recorded.

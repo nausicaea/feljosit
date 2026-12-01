@@ -792,10 +792,11 @@ fn failed_logins_of_one_device_are_limited_also_for_unknown_users() {
     let test = family_server();
     test.create_user("anna");
     let mut attacker = via_proxy(&test, "192.168.1.66");
+    let wrong = users::random_token();
     for n in 0..feljosit::web::limits::LOGIN_BURST {
-        assert_eq!(login_as(&mut attacker, &format!("nobody{n}"), "wrong password"), 401);
+        assert_eq!(login_as(&mut attacker, &format!("nobody{n}"), &wrong), 401);
     }
-    assert_eq!(login_as(&mut attacker, "nobody", "wrong password"), 429);
+    assert_eq!(login_as(&mut attacker, "nobody", &wrong), 429);
     assert_eq!(login_as(&mut attacker, "anna", PASSWORD), 429);
     // A different device is not affected.
     assert_eq!(login_as(&mut via_proxy(&test, "192.168.1.20"), "anna", PASSWORD), 303);
