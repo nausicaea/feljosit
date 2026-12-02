@@ -748,3 +748,140 @@ fn dark_theme_blocks_agree() {
     assert!(automatic.len() > 10);
     assert_eq!(automatic, dark);
 }
+
+/// Send a login with the username and the password. Return the status.
+fn login_as(client: &mut Client, username: &str, password: &str) -> u16 {
+    let page = client.get("/login");
+    let response = client.post_no_follow(
+        "/login",
+        &[("username", username), ("password", password), ("csrf_token", &csrf_from(&page.text()))],
+    );
+    response.status
+}
+
+#[test]
+fn the_login_hash_does_not_stop_other_requests() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let test = TestApp::new();
+    test.create_user("anna");
+    // All places for hashes are in use. Thus the next login waits for a place.
+    let first = test.app.hash_gate.enter().unwrap();
+    let second = test.app.hash_gate.enter().unwrap();
+    let mut client = test.client();
+    let page = client.get("/login");
+    let token = csrf_from(&page.text());
+    let login = std::thread::spawn(move || {
+        client
+            .post_no_follow("/login", &[("username", "anna"), ("password", PASSWORD), ("csrf_token", &token)])
+            .status
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    // The waiting login does not keep the database lock. Other requests continue.
+    let (sender, receiver) = mpsc::channel();
+    let mut other = test.client();
+    std::thread::spawn(move || sender.send(other.get("/login").status).unwrap());
+    assert_eq!(receiver.recv_timeout(Duration::from_secs(5)), Ok(200), "The request waited for the login");
+    drop((first, second));
+    assert_eq!(login.join().unwrap(), 303);
+}
+
+#[test]
+fn failed_logins_of_one_device_are_limited_also_for_unknown_users() {
+    let test = family_server();
+    test.create_user("anna");
+    let mut attacker = via_proxy(&test, "192.168.1.66");
+    let wrong = users::random_token();
+    for n in 0..feljosit::web::limits::LOGIN_BURST {
+        assert_eq!(login_as(&mut attacker, &format!("nobody{n}"), &wrong), 401);
+    }
+    assert_eq!(login_as(&mut attacker, "nobody", &wrong), 429);
+    assert_eq!(login_as(&mut attacker, "anna", PASSWORD), 429);
+    // A different device is not affected.
+    assert_eq!(login_as(&mut via_proxy(&test, "192.168.1.20"), "anna", PASSWORD), 303);
+}
+
+#[test]
+fn successful_logins_are_not_limited() {
+    let test = TestApp::new();
+    test.create_user("anna");
+    let mut client = test.client();
+    for _ in 0..2 * feljosit::web::limits::LOGIN_BURST {
+        assert_eq!(login_as(&mut client, "anna", PASSWORD), 303);
+    }
+}
+
+#[test]
+fn a_new_login_ends_the_old_session_of_the_browser() {
+    let test = TestApp::new();
+    let (mut http, _) = test.anna();
+    let (mut other_device, _) = test.login("anna");
+    assert_eq!(test.scalar::<i64>("SELECT count(*) FROM sessions"), 2);
+    assert_eq!(login_as(&mut http, "anna", PASSWORD), 303);
+    // The old session of this browser is deleted. The session of the other device stays.
+    assert_eq!(test.scalar::<i64>("SELECT count(*) FROM sessions"), 2);
+    assert_eq!(http.get_no_follow("/budget").status, 200);
+    assert_eq!(other_device.get_no_follow("/budget").status, 200);
+}
+
+#[test]
+fn only_the_import_accepts_large_bodies() {
+    let test = TestApp::new();
+    let (mut http, token) = test.anna();
+    let large = "x".repeat(100 * 1024);
+    // Without a login.
+    let mut anonymous = test.client();
+    let response = anonymous.post_no_follow("/login", &[("username", "anna"), ("password", &large)]);
+    assert_eq!(response.status, 413);
+    // With a login, for a form that is not the import.
+    let response = http.post_no_follow("/transactions/1/memo", &[("csrf_token", &token), ("memo", &large)]);
+    assert_eq!(response.status, 413);
+    // The import accepts a file that is larger than the limit for other forms.
+    let response = http.import(&token, "large.xml", large.as_bytes(), "");
+    assert_eq!(response.status, 400);
+    assert!(!response.text().contains("too large"), "{}", response.text());
+}
+
+#[test]
+fn two_host_headers_are_refused() {
+    let test = TestApp::new();
+    let mut client = test.client();
+    let response = client.send("GET", "/login", &[("host", "127.0.0.1")], Vec::new());
+    assert_eq!(response.status, 400);
+    let response = client.send("GET", "/login", &[("host", "attacker.example")], Vec::new());
+    assert_eq!(response.status, 400);
+    assert_eq!(client.get_no_follow("/login").status, 303); // One Host header: to the setup.
+}
+
+#[test]
+fn setup_is_refused_through_a_reverse_proxy() {
+    // A reverse proxy on the same computer sends the Host header of the client.
+    let test =
+        TestApp::with_settings(|s| s.trusted_proxies = feljosit::net::parse_networks("127.0.0.1").unwrap());
+    let mut client = test.client();
+    assert_eq!(client.get("/setup").status, 403);
+    // An unknown proxy: the proxy headers show that the request did not come directly.
+    let test = TestApp::new();
+    for header in ["x-forwarded-for", "forwarded", "x-forwarded-host", "x-real-ip"] {
+        let mut client = test.client();
+        let response = client.send("GET", "/setup", &[(header, "192.168.1.66")], Vec::new());
+        assert_eq!(response.status, 403, "{header}");
+    }
+    // A local request opens the form. The post through the proxy is refused.
+    let mut client = test.client();
+    let page = client.get("/setup");
+    assert_eq!(page.status, 200);
+    client.forwarded_for = Some("192.168.1.66".into());
+    let response = client.post(
+        "/setup",
+        &[
+            ("csrf_token", &csrf_from(&page.text())),
+            ("username", "mallory"),
+            ("password", PASSWORD),
+            ("password_repeat", PASSWORD),
+        ],
+    );
+    assert_eq!(response.status, 403);
+    assert_eq!(test.scalar::<i64>("SELECT count(*) FROM users"), 0);
+}

@@ -1,7 +1,7 @@
 //! The routes of the web application.
 
 mod accounts;
-mod auth;
+pub(crate) mod auth;
 mod budget;
 mod categories;
 mod imports;
@@ -26,7 +26,7 @@ pub fn dispatch(ctx: &mut Ctx<'_>) -> Result<Response> {
         ([""], true, _) => Ok(Response::redirect("/budget")),
         (["healthz"], true, _) => Ok(Response::text(200, "ok")),
         (["login"], true, _) => auth::login_form(ctx),
-        (["login"], _, true) => auth::login(ctx),
+        // POST /login: see `App::handle_inner`. It does not use one transaction.
         (["setup"], true, _) => auth::setup_form(ctx),
         (["setup"], _, true) => auth::setup(ctx),
         (["logout"], _, true) => auth::logout(ctx),

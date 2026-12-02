@@ -49,11 +49,11 @@ not trust. The controls of this document are not sufficient for these cases.
 | Spoofing | Password guessing from a device on the home network | Argon2id, minimum length 12. A lock for 15 minutes after 5 failures from one client, and after 50 failures from all clients (ADR-0024). No access from the internet (operator responsibility, ADR-0023). |
 | Spoofing | The operator knows the temporary password of a new user | Passwords from the command line are temporary. The user must change the password before other pages open (ADR-0024). |
 | Spoofing | A device sends a false `X-Forwarded-For` header to avoid the limits | Feljosit reads the header only from `FELJOSIT_TRUSTED_PROXIES`, from the right. The values that the device adds to the left are ignored (ADR-0024). |
-| Spoofing | Session theft | Random tokens, only the hash in the database, `HttpOnly`, `SameSite=Strict`, expiry after 12 hours. On a family server: TLS, `Secure` and HSTS (`FELJOSIT_SECURE_COOKIES=true`). |
+| Spoofing | Session theft | Random tokens, only the hash in the database, `HttpOnly`, `SameSite=Strict`, expiry after 12 hours. A new login deletes the earlier session of the browser. On a family server: TLS, `Secure` and HSTS (`FELJOSIT_SECURE_COOKIES=true`). |
 | Spoofing | A device on the home network reads the password or the session cookie | TLS reverse proxy. Feljosit listens only on `127.0.0.1` behind the proxy. The application shows a warning for a different address. |
-| Spoofing | Somebody else adds the first user | Only while the database has no user, only from the same computer (ADR-0019). Behind a reverse proxy, only the operator can add users (command line). |
+| Spoofing | Somebody else adds the first user | Only while the database has no user, only from the same computer (ADR-0019). A request from a trusted proxy, or with a proxy header (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Real-IP`), is refused. Behind a reverse proxy, only the operator can add users (command line). |
 | Tampering | Cross-site request forgery from a different web page | CSRF tokens, Origin check, `SameSite=Strict`. |
-| Tampering | DNS rebinding to `127.0.0.1` or to the server | `Host` header allow list (`FELJOSIT_ALLOWED_HOSTS`). |
+| Tampering | DNS rebinding to `127.0.0.1` or to the server | `Host` header allow list (`FELJOSIT_ALLOWED_HOSTS`). A request with two or more `Host` headers is refused (HTTP 400). |
 | Tampering | SQL injection | `rusqlite` with bound parameters. `LIKE` patterns are escaped. |
 | Repudiation | A user denies an import | Each import is recorded with the file hash and the time. |
 | Information disclosure | Cross-site scripting | Template autoescape (minijinja), strict Content Security Policy, no inline scripts. |
@@ -65,6 +65,8 @@ not trust. The controls of this document are not sufficient for these cases.
 | Information disclosure | The operator reads the data of all users | Not prevented (ADR-0015). The users must trust the operator. A user who does not trust the operator uses a personal computer instance. |
 | Information disclosure | Error messages show data | Validation errors do not show the input. No debug mode. |
 | Denial of service | A device on the home network locks the account of a user with 5 wrong passwords | The lock is only for that device. The lock for all clients needs 50 failures (ADR-0024). The lock stops after 15 minutes. The operator can unlock with `feljosit set-password`. |
+| Denial of service | A device on the home network sends very many logins (also with unknown usernames). Each login calculates an Argon2 hash. | The hash is calculated without the database lock, thus the other requests continue. A maximum of 2 hashes of logins at the same time. A maximum of 10 failed logins for each client, then 1 each 6 seconds, for all usernames together (HTTP 429). |
+| Denial of service | A device without a login sends large request bodies | Only `POST /import` accepts a body of more than 64 KiB. |
 | Denial of service | A device on the home network opens many slow connections | 10 seconds for the headers, 120 seconds for the complete request, a maximum of 16 connections for each client and 64 for all clients (ADR-0024). The TLS reverse proxy receives the connections first. |
 | Denial of service | "Billion laughs" or ZIP bomb | Entities refused, ZIP limits (10 MB for each file, 25 MB in total), upload limit of 10 MB (ADR-0014). |
 | Denial of service | A credit card CSV file with very many lines or very long fields | Limits of 100,000 lines and 1,000 characters for each field, upload limit of 10 MB (ADR-0017). |

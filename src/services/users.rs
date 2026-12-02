@@ -235,22 +235,44 @@ fn locked(until: Option<&str>) -> bool {
 /// Return the user if the credentials are correct. `client` identifies the device
 /// (see [`crate::net::client_key`]).
 ///
-/// The function always calculates one Argon2 hash. Thus the response time does not
-/// show if the username exists or if the user is locked. Two limits apply (ADR-0024):
+/// The function always calculates one Argon2 hash (except for a password that is too
+/// long). Thus the response time does not show if the username exists or if the user
+/// is locked. Two limits apply (ADR-0024):
 ///
 /// - After [`MAX_FAILED_LOGINS`] failures from one client, the user is locked for
 ///   [`LOCKOUT_MINUTES`] minutes for that client only.
 /// - After [`MAX_FAILED_LOGINS_ALL_CLIENTS`] failures from all clients, the user is
 ///   locked for [`LOCKOUT_MINUTES`] minutes for all clients.
+///
+/// This function does the three steps [`prepare_login`], [`verify_login`] and
+/// [`finish_login`] with one connection. The web application does the slow step
+/// [`verify_login`] without the database lock (see `web::routes::auth`).
 pub fn authenticate(conn: &Connection, username: &str, password: &str, client: &str) -> Result<Option<User>> {
-    if password.chars().count() > MAX_PASSWORD_LENGTH {
-        return Ok(None);
-    }
-    let Some(user) = User::by_username(conn, &username.trim().to_lowercase())? else {
-        verify_password(dummy_hash(), password);
-        return Ok(None);
-    };
-    forget_old_failures(conn)?;
+    let attempt = prepare_login(conn, username, password, client)?;
+    let verified = verify_login(attempt, password);
+    finish_login(conn, verified, client)
+}
+
+/// A login attempt after [`prepare_login`]: the hash that [`verify_login`] calculates.
+#[derive(Debug)]
+pub struct LoginAttempt {
+    /// The user, if the username exists and the user is not locked for the client.
+    user: Option<User>,
+    /// The hash to verify: the hash of the user, or a dummy hash. `None`: no hash
+    /// (the password is too long).
+    encoded: Option<String>,
+}
+
+/// A login attempt after [`verify_login`].
+#[derive(Debug)]
+pub struct VerifiedLogin {
+    attempt: LoginAttempt,
+    correct: bool,
+    /// A new hash with the current parameters, if the stored hash needs one.
+    rehash: Option<String>,
+}
+
+fn locked_for_client(conn: &Connection, user: &User, client: &str) -> Result<bool> {
     let client_lock: Option<String> = conn
         .query_row(
             "SELECT locked_until FROM login_failures WHERE user_id = ?1 AND client = ?2",
@@ -259,21 +281,70 @@ pub fn authenticate(conn: &Connection, username: &str, password: &str, client: &
         )
         .optional()?
         .flatten();
-    if locked(user.locked_until.as_deref()) || locked(client_lock.as_deref()) {
-        verify_password(dummy_hash(), password);
+    Ok(locked(user.locked_until.as_deref()) || locked(client_lock.as_deref()))
+}
+
+/// Step 1 of a login (with the database): find the user and the hash to verify.
+///
+/// An unknown or a locked user gets a dummy hash. Thus the response time does not show
+/// if the username exists or if the user is locked.
+pub fn prepare_login(
+    conn: &Connection,
+    username: &str,
+    password: &str,
+    client: &str,
+) -> Result<LoginAttempt> {
+    if password.chars().count() > MAX_PASSWORD_LENGTH {
+        return Ok(LoginAttempt { user: None, encoded: None });
+    }
+    let dummy = || LoginAttempt { user: None, encoded: Some(dummy_hash().to_string()) };
+    let Some(user) = User::by_username(conn, &username.trim().to_lowercase())? else {
+        return Ok(dummy());
+    };
+    forget_old_failures(conn)?;
+    if locked_for_client(conn, &user, client)? {
+        return Ok(dummy());
+    }
+    let encoded = Some(user.password_hash.clone());
+    Ok(LoginAttempt { user: Some(user), encoded })
+}
+
+/// Step 2 of a login (without the database): calculate the Argon2 hash. This step is
+/// slow on purpose.
+pub fn verify_login(attempt: LoginAttempt, password: &str) -> VerifiedLogin {
+    let matches = attempt.encoded.as_deref().is_some_and(|encoded| verify_password(encoded, password));
+    let correct = matches && attempt.user.is_some();
+    let rehash = attempt
+        .encoded
+        .as_deref()
+        .filter(|encoded| correct && needs_rehash(encoded))
+        .map(|_| hash_password(password));
+    VerifiedLogin { attempt, correct, rehash }
+}
+
+/// Step 3 of a login (with the database): record the result. Return the user if the
+/// login is successful.
+///
+/// The data can change between step 1 and step 3. Thus the function reads the user
+/// again. If the password changed or the user is locked now, the login fails.
+pub fn finish_login(conn: &Connection, verified: VerifiedLogin, client: &str) -> Result<Option<User>> {
+    let Some(before) = verified.attempt.user else {
+        return Ok(None);
+    };
+    let Some(user) = User::by_id(conn, before.id)? else {
+        return Ok(None);
+    };
+    if user.password_hash != before.password_hash || locked_for_client(conn, &user, client)? {
         return Ok(None);
     }
-    if !verify_password(&user.password_hash, password) {
+    if !verified.correct {
         record_failure(conn, &user, client)?;
         return Ok(None);
     }
     conn.execute("UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = ?1", [user.id])?;
     conn.execute("DELETE FROM login_failures WHERE user_id = ?1 AND client = ?2", params![user.id, client])?;
-    if needs_rehash(&user.password_hash) {
-        conn.execute(
-            "UPDATE users SET password_hash = ?1 WHERE id = ?2",
-            params![hash_password(password), user.id],
-        )?;
+    if let Some(hash) = verified.rehash {
+        conn.execute("UPDATE users SET password_hash = ?1 WHERE id = ?2", params![hash, user.id])?;
     }
     Ok(User::by_id(conn, user.id)?)
 }
