@@ -2,6 +2,17 @@
 
 All important changes are in this file. Commitizen updates it with `cz bump`.
 
+## v0.6.0 (2026-12-06)
+
+### Feat
+
+- **budget**: add monthly targets, category filters and Auto-Assign (#41)
+- **ui**: select the colour theme: automatic, light or dark (#38)
+
+### Fix
+
+- **web**: harden the login, the body size, the first-user setup and the Host check (#40)
+
 ## v0.5.0 (2026-11-29)
 
 ### Feat
