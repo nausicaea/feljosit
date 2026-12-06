@@ -10,10 +10,10 @@ document.addEventListener("change", (event) => {
 
 document.addEventListener("submit", (event) => {
   const form = event.target;
-  if (form instanceof HTMLFormElement && form.dataset.confirm) {
-    if (!window.confirm(form.dataset.confirm)) {
-      event.preventDefault();
-    }
+  // A submit button can have its own confirmation.
+  const message = event.submitter?.dataset.confirm ?? (form instanceof HTMLFormElement ? form.dataset.confirm : undefined);
+  if (message && !window.confirm(message)) {
+    event.preventDefault();
   }
 });
 
@@ -190,5 +190,90 @@ document.addEventListener("submit", (event) => {
   if (all && all.checked) {
     selectRows();
   }
+  update();
+})();
+
+// Budget: Auto-Assign. Each button shows the change for the selected categories,
+// or for all the categories of the list if no category is selected. Without
+// JavaScript, the totals are for all the categories of the list.
+(() => {
+  const form = document.getElementById("auto-assign");
+  if (!form) {
+    return;
+  }
+  const exponent = Number(form.dataset.exponent);
+  const scope = document.querySelector("[data-scope]");
+  const allText = scope ? scope.textContent : "";
+  const selectAll = document.querySelector("input[data-select-all]");
+  const groupBoxes = document.querySelectorAll("input[data-select-group]");
+  const boxes = () => [...document.querySelectorAll('input[type=checkbox][name=category_id][form="auto-assign"]')];
+  const groupBoxesOf = (box) => [...box.closest("tbody").querySelectorAll("input[name=category_id]")];
+
+  // The same format as the server: "-1'234.50".
+  const format = (minor) => {
+    const factor = 10 ** exponent;
+    const absolute = Math.abs(minor);
+    const major = String(Math.floor(absolute / factor)).replace(/\B(?=(\d{3})+(?!\d))/g, "'");
+    const fraction = exponent > 0 ? `.${String(absolute % factor).padStart(exponent, "0")}` : "";
+    return `${minor < 0 ? "-" : ""}${major}${fraction}`;
+  };
+
+  const update = () => {
+    const all = boxes();
+    const checked = all.filter((box) => box.checked);
+    const rows = checked.length > 0 ? checked : all;
+    for (const button of form.querySelectorAll("button[data-method]")) {
+      const total = rows.reduce(
+        (sum, box) => sum + Number(box.getAttribute(`data-change-${button.dataset.method}`) || 0),
+        0,
+      );
+      const cell = button.querySelector("[data-total]");
+      cell.textContent = format(total);
+      cell.classList.toggle("zero", total === 0);
+    }
+    if (scope) {
+      scope.textContent =
+        checked.length === 0
+          ? allText
+          : checked.length === 1
+            ? "The methods change the selected category."
+            : `The methods change the ${checked.length} selected categories.`;
+    }
+    if (selectAll) {
+      selectAll.checked = all.length > 0 && checked.length === all.length;
+      selectAll.indeterminate = checked.length > 0 && checked.length < all.length;
+    }
+    for (const groupBox of groupBoxes) {
+      const own = groupBoxesOf(groupBox);
+      const ownChecked = own.filter((box) => box.checked).length;
+      groupBox.checked = own.length > 0 && ownChecked === own.length;
+      groupBox.indeterminate = ownChecked > 0 && ownChecked < own.length;
+    }
+  };
+
+  for (const box of [selectAll, ...groupBoxes]) {
+    if (box) {
+      box.hidden = false;
+    }
+  }
+  document.addEventListener("change", (event) => {
+    const el = event.target;
+    if (!(el instanceof HTMLInputElement) || el.type !== "checkbox") {
+      return;
+    }
+    if (el === selectAll) {
+      for (const box of boxes()) {
+        box.checked = el.checked;
+      }
+    } else if (el.hasAttribute("data-select-group")) {
+      for (const box of groupBoxesOf(el)) {
+        box.checked = el.checked;
+      }
+    } else if (el.form !== form) {
+      return;
+    }
+    update();
+  });
+  // The browser can restore the state of the checkboxes, for example after "Back".
   update();
 })();

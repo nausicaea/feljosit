@@ -307,6 +307,61 @@ Decrease the assigned amounts.
 If a category has a negative "Available" amount, you overspent. Move money from
 a different category, or the next month has less money to assign.
 
+## Procedure: set a monthly target
+
+A target is the amount that you want to assign to a category each month.
+
+1. Click "Budget".
+2. Below the name of the category, click "Set a target".
+3. Type the amount for each month.
+4. Click "Save".
+
+The text below the name shows the amount that is necessary to assign the target
+this month. If you assigned the target or more, it shows "Funded". To remove the
+target, delete the amount and click "Save".
+
+## Procedure: filter the categories of the budget
+
+1. Click "Budget".
+2. Click a filter above the table. The number next to the filter shows its
+   number of categories.
+
+| Filter | Categories |
+| --- | --- |
+| All | All the categories that are not hidden. |
+| Underfunded | The assigned amount is less than the target. |
+| Overfunded | The assigned amount is more than the target, and the category has available money. |
+| Money available | "Available" is more than zero. |
+| Overspent | "Available" is less than zero. |
+
+The totals of the groups and of the month include all the categories.
+
+## Procedure: assign money automatically
+
+CAUTION: Auto-Assign changes the assigned amounts of many categories. You cannot
+undo it. You must type the old amounts again.
+
+1. Click "Budget".
+2. Select the month with the arrows.
+3. Optional: select a filter.
+4. Optional: select the categories with the checkboxes. If you select no
+   category, Auto-Assign changes all the categories of the list.
+5. In "Auto-Assign", click a method. Each method shows the change of "Assigned".
+
+| Method | New assigned amount |
+| --- | --- |
+| Underfunded | The target. A category without a target does not change. |
+| Assigned last month | The assigned amount of the previous month. |
+| Spent last month | The spending of the previous month. |
+| Average assigned | The average assigned amount of the last 12 months. |
+| Average spent | The average spending of the last 12 months. |
+| Reduce overfunding | The target. The method removes only available money. |
+| Reset available amounts | The amount that makes "Available" zero. |
+| Reset assigned amounts | Zero. |
+
+The averages use only the months after the first month with data. Hidden
+categories do not change.
+
 ## Reports
 
 Click "Reports". Select the period:

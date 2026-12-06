@@ -46,3 +46,4 @@ Then set the status of the old ADR to "Superseded by ADR-NNNN".
 | [0022](0022-signed-container-image.md) | Publish a signed container image | Proposed |
 | [0023](0023-family-server.md) | Let an operator host Feljosit for a family on a private server | Proposed |
 | [0024](0024-limits-for-a-family-server.md) | Limit failed logins and connections for each client, and force a change of temporary passwords | Proposed |
+| [0025](0025-targets-and-auto-assign.md) | Add monthly targets, budget filters and Auto-Assign | Proposed |
