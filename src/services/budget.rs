@@ -10,9 +10,13 @@
 //! * A negative *available* value (overspending) does not roll over. The application
 //!   subtracts it from *Ready to Assign* in the next month.
 //! * Transfers and transactions in tracking accounts do not change the budget.
+//!
+//! A category can have a monthly target: the amount that the user wants to assign
+//! to it each month. The filters and the Auto-Assign methods of the budget page use
+//! the target and the history of the category (see [`AutoAssign`]).
 
 use crate::dates::{self, Date};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -63,6 +67,9 @@ pub fn parse_month(text: Option<&str>, default: Date) -> Result<Date> {
     crate::dates::ymd(year, month as u32, 1).ok_or_else(invalid)
 }
 
+/// The number of months before the selected month for the averages.
+pub const AVERAGE_MONTHS: i32 = 12;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CategoryRow {
     pub category_id: i64,
@@ -70,6 +77,170 @@ pub struct CategoryRow {
     pub assigned: i64,
     pub activity: i64,
     pub available: i64,
+    /// The monthly target, if the category has one.
+    pub target: Option<i64>,
+    /// The amount that is necessary to assign the target this month.
+    pub underfunded: i64,
+    /// The amount above the target that the user can remove from "Assigned".
+    pub overfunded: i64,
+    pub assigned_last_month: i64,
+    pub spent_last_month: i64,
+    pub average_assigned: i64,
+    pub average_spent: i64,
+    /// The change of "Assigned" for each Auto-Assign method (key: [`AutoAssign::as_str`]).
+    pub changes: BTreeMap<&'static str, i64>,
+}
+
+impl CategoryRow {
+    /// The new assigned amount with the Auto-Assign `method`.
+    pub fn auto_assigned(&self, method: AutoAssign) -> i64 {
+        match method {
+            AutoAssign::Underfunded => self.assigned + self.underfunded,
+            AutoAssign::AssignedLastMonth => self.assigned_last_month,
+            AutoAssign::SpentLastMonth => self.spent_last_month,
+            AutoAssign::AverageAssigned => self.average_assigned,
+            AutoAssign::AverageSpent => self.average_spent,
+            AutoAssign::ReduceOverfunding => self.assigned - self.overfunded,
+            AutoAssign::ResetAvailable => self.assigned - self.available,
+            AutoAssign::ResetAssigned => 0,
+        }
+    }
+
+    /// The change of the assigned amount with the Auto-Assign `method`.
+    pub fn change(&self, method: AutoAssign) -> i64 {
+        self.auto_assigned(method) - self.assigned
+    }
+}
+
+/// A filter of the categories on the budget page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum BudgetFilter {
+    All,
+    Underfunded,
+    Overfunded,
+    MoneyAvailable,
+    Overspent,
+}
+
+impl BudgetFilter {
+    pub const ALL: [BudgetFilter; 5] = [
+        BudgetFilter::All,
+        BudgetFilter::Underfunded,
+        BudgetFilter::Overfunded,
+        BudgetFilter::MoneyAvailable,
+        BudgetFilter::Overspent,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BudgetFilter::All => "all",
+            BudgetFilter::Underfunded => "underfunded",
+            BudgetFilter::Overfunded => "overfunded",
+            BudgetFilter::MoneyAvailable => "available",
+            BudgetFilter::Overspent => "overspent",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BudgetFilter::All => "All",
+            BudgetFilter::Underfunded => "Underfunded",
+            BudgetFilter::Overfunded => "Overfunded",
+            BudgetFilter::MoneyAvailable => "Money available",
+            BudgetFilter::Overspent => "Overspent",
+        }
+    }
+
+    /// Parse a filter. An empty value gives `All`.
+    pub fn parse(text: &str) -> Option<BudgetFilter> {
+        if text.is_empty() {
+            return Some(BudgetFilter::All);
+        }
+        BudgetFilter::ALL.into_iter().find(|f| f.as_str() == text)
+    }
+
+    pub fn matches(self, row: &CategoryRow) -> bool {
+        match self {
+            BudgetFilter::All => true,
+            BudgetFilter::Underfunded => row.underfunded > 0,
+            BudgetFilter::Overfunded => row.overfunded > 0,
+            BudgetFilter::MoneyAvailable => row.available > 0,
+            BudgetFilter::Overspent => row.available < 0,
+        }
+    }
+}
+
+/// A method that calculates the assigned amounts of categories for a month.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum AutoAssign {
+    /// Assign the missing part of the monthly target.
+    Underfunded,
+    /// Assign the same amount as in the previous month.
+    AssignedLastMonth,
+    /// Assign the amount that the category spent in the previous month.
+    SpentLastMonth,
+    /// Assign the average assigned amount of the previous months.
+    AverageAssigned,
+    /// Assign the average spent amount of the previous months.
+    AverageSpent,
+    /// Remove the assigned amount above the target, but only available money.
+    ReduceOverfunding,
+    /// Change the assigned amount so that "Available" becomes zero.
+    ResetAvailable,
+    /// Set the assigned amount to zero.
+    ResetAssigned,
+}
+
+impl AutoAssign {
+    pub const ALL: [AutoAssign; 8] = [
+        AutoAssign::Underfunded,
+        AutoAssign::AssignedLastMonth,
+        AutoAssign::SpentLastMonth,
+        AutoAssign::AverageAssigned,
+        AutoAssign::AverageSpent,
+        AutoAssign::ReduceOverfunding,
+        AutoAssign::ResetAvailable,
+        AutoAssign::ResetAssigned,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AutoAssign::Underfunded => "underfunded",
+            AutoAssign::AssignedLastMonth => "assigned-last-month",
+            AutoAssign::SpentLastMonth => "spent-last-month",
+            AutoAssign::AverageAssigned => "average-assigned",
+            AutoAssign::AverageSpent => "average-spent",
+            AutoAssign::ReduceOverfunding => "reduce-overfunding",
+            AutoAssign::ResetAvailable => "reset-available",
+            AutoAssign::ResetAssigned => "reset-assigned",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AutoAssign::Underfunded => "Underfunded",
+            AutoAssign::AssignedLastMonth => "Assigned last month",
+            AutoAssign::SpentLastMonth => "Spent last month",
+            AutoAssign::AverageAssigned => "Average assigned",
+            AutoAssign::AverageSpent => "Average spent",
+            AutoAssign::ReduceOverfunding => "Reduce overfunding",
+            AutoAssign::ResetAvailable => "Reset available amounts",
+            AutoAssign::ResetAssigned => "Reset assigned amounts",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<AutoAssign> {
+        AutoAssign::ALL.into_iter().find(|m| m.as_str() == text)
+    }
+}
+
+/// Divide and round half away from zero.
+fn average(sum: i64, count: i64) -> i64 {
+    if count <= 0 {
+        return 0;
+    }
+    let half = count / 2;
+    if sum >= 0 { (sum + half) / count } else { (sum - half) / count }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -140,9 +311,18 @@ fn monthly(
     Ok((assigned, activity, income))
 }
 
+/// The monthly targets of the categories of a user.
+fn targets(conn: &Connection, user_id: i64) -> Result<HashMap<i64, i64>> {
+    let mut stmt =
+        conn.prepare("SELECT category_id, amount_minor FROM category_targets WHERE user_id = ?1")?;
+    let rows = stmt.query_map([user_id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn month_budget(conn: &Connection, user_id: i64, month: Date) -> Result<MonthBudget> {
     let month = month_start(month);
     let (assigned, activity, income) = monthly(conn, user_id)?;
+    let targets = targets(conn, user_id)?;
     let groups = CategoryGroup::list(conn, user_id)?;
     let expense_categories: Vec<&Category> =
         groups.iter().flat_map(|g| g.categories.iter()).filter(|c| c.kind == CategoryKind::Expense).collect();
@@ -183,19 +363,43 @@ pub fn month_budget(conn: &Connection, user_id: i64, month: Date) -> Result<Mont
     // Money that the user assigned to future months is not ready to assign now.
     ready -= assigned.iter().filter(|((_, m), _)| *m > month).map(|(_, a)| a).sum::<i64>();
 
+    // The months for the averages: up to AVERAGE_MONTHS before `month`, but not
+    // before the first month with data.
+    let previous = add_months(month, -1);
+    let history: Vec<Date> =
+        (1..=AVERAGE_MONTHS).map(|back| add_months(month, -back)).filter(|m| *m >= first).collect();
+    let count = history.len() as i64;
+    let row = |c: &Category| {
+        let value = |map: &ByCategoryMonth, m: Date| map.get(&(c.id, m)).copied().unwrap_or(0);
+        let assigned_now = value(&assigned, month);
+        let available_now = available.get(&c.id).copied().unwrap_or(0);
+        let target = targets.get(&c.id).copied();
+        let mut row = CategoryRow {
+            category_id: c.id,
+            name: c.name.clone(),
+            assigned: assigned_now,
+            activity: value(&activity, month),
+            available: available_now,
+            target,
+            underfunded: target.map_or(0, |t| (t - assigned_now).max(0)),
+            overfunded: target.map_or(0, |t| (assigned_now - t).max(0).min(available_now.max(0))),
+            assigned_last_month: value(&assigned, previous),
+            spent_last_month: (-value(&activity, previous)).max(0),
+            average_assigned: average(history.iter().map(|m| value(&assigned, *m)).sum(), count),
+            average_spent: average(history.iter().map(|m| -value(&activity, *m)).sum(), count).max(0),
+            changes: BTreeMap::new(),
+        };
+        row.changes = AutoAssign::ALL.into_iter().map(|m| (m.as_str(), row.change(m))).collect();
+        row
+    };
+
     let mut group_rows = Vec::new();
     for group in &groups {
         let rows: Vec<CategoryRow> = group
             .categories
             .iter()
             .filter(|c| c.kind == CategoryKind::Expense && !c.hidden)
-            .map(|c| CategoryRow {
-                category_id: c.id,
-                name: c.name.clone(),
-                assigned: assigned.get(&(c.id, month)).copied().unwrap_or(0),
-                activity: activity.get(&(c.id, month)).copied().unwrap_or(0),
-                available: available.get(&c.id).copied().unwrap_or(0),
-            })
+            .map(row)
             .collect();
         if !rows.is_empty() {
             group_rows.push(GroupRows {
@@ -225,6 +429,94 @@ pub fn month_budget(conn: &Connection, user_id: i64, month: Date) -> Result<Mont
         groups: group_rows,
         uncategorised_count: uncategorised,
     })
+}
+
+impl MonthBudget {
+    /// All the category rows of the month.
+    pub fn rows(&self) -> impl Iterator<Item = &CategoryRow> {
+        self.groups.iter().flat_map(|g| g.rows.iter())
+    }
+
+    /// The number of categories for each filter.
+    pub fn filter_counts(&self) -> Vec<(BudgetFilter, usize)> {
+        BudgetFilter::ALL.into_iter().map(|f| (f, self.rows().filter(|r| f.matches(r)).count())).collect()
+    }
+
+    /// Keep only the categories that match `filter`, and the groups that keep a
+    /// category. The totals of the groups and of the month do not change.
+    pub fn retain(&mut self, filter: BudgetFilter) {
+        for group in &mut self.groups {
+            group.rows.retain(|r| filter.matches(r));
+        }
+        self.groups.retain(|g| !g.rows.is_empty());
+    }
+
+    /// The total change of "Assigned" for each Auto-Assign method.
+    pub fn auto_assign_totals(&self) -> Vec<(AutoAssign, i64)> {
+        AutoAssign::ALL.into_iter().map(|m| (m, self.rows().map(|r| r.change(m)).sum())).collect()
+    }
+}
+
+/// Apply an Auto-Assign method to the categories of a month.
+///
+/// If `selected` is not empty, the method changes only these categories. Else it
+/// changes all the categories that match `filter`. Hidden categories do not change.
+/// Return the number of changed categories.
+pub fn auto_assign(
+    conn: &Connection,
+    user_id: i64,
+    month: Date,
+    method: AutoAssign,
+    filter: BudgetFilter,
+    selected: &[i64],
+) -> Result<usize> {
+    let data = month_budget(conn, user_id, month)?;
+    let selected: HashSet<i64> = selected.iter().copied().collect();
+    let changes: Vec<(i64, i64)> = data
+        .rows()
+        .filter(|r| if selected.is_empty() { filter.matches(r) } else { selected.contains(&r.category_id) })
+        .filter(|r| r.change(method) != 0)
+        .map(|r| (r.category_id, r.auto_assigned(method)))
+        .collect();
+    // Examine all the amounts first: the method changes all the categories or none.
+    if changes.iter().any(|(_, amount)| amount.abs() > MAX_ASSIGNMENT) {
+        return Err(Error::service("The amount is too large."));
+    }
+    for (category_id, amount) in &changes {
+        assign(conn, user_id, *category_id, data.month, *amount)?;
+    }
+    Ok(changes.len())
+}
+
+/// Set or remove (`None`) the monthly target of a category. Return the category.
+pub fn set_target(
+    conn: &Connection,
+    user_id: i64,
+    category_id: i64,
+    amount_minor: Option<i64>,
+) -> Result<Category> {
+    let category = owned_category(conn, user_id, category_id)?;
+    if category.kind != CategoryKind::Expense {
+        return Err(Error::service("Only expense categories can have a target."));
+    }
+    match amount_minor {
+        Some(amount) if amount < 0 => return Err(Error::service("The target must not be negative.")),
+        Some(amount) if amount > MAX_ASSIGNMENT => return Err(Error::service("The amount is too large.")),
+        Some(amount) if amount > 0 => {
+            conn.execute(
+                "INSERT INTO category_targets (category_id, user_id, amount_minor) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT (category_id) DO UPDATE SET amount_minor = excluded.amount_minor",
+                params![category_id, user_id, amount],
+            )?;
+        }
+        _ => {
+            conn.execute(
+                "DELETE FROM category_targets WHERE category_id = ?1 AND user_id = ?2",
+                params![category_id, user_id],
+            )?;
+        }
+    }
+    Ok(category)
 }
 
 /// Set the assigned amount of a category for a month. Return the category.
@@ -282,6 +574,27 @@ mod tests {
         assert_eq!(add_months(d(2026, 12, 1), 1), d(2027, 1, 1));
         assert_eq!(add_months(d(2026, 3, 1), -15), d(2024, 12, 1));
         assert_eq!(last_day_of_month(d(2024, 2, 1)), d(2024, 2, 29));
+    }
+
+    #[test]
+    fn averages_round_half_away_from_zero() {
+        assert_eq!(average(5, 2), 3);
+        assert_eq!(average(-5, 2), -3);
+        assert_eq!(average(4, 3), 1);
+        assert_eq!(average(7, 0), 0);
+    }
+
+    #[test]
+    fn filters_and_methods_parse() {
+        for f in BudgetFilter::ALL {
+            assert_eq!(BudgetFilter::parse(f.as_str()), Some(f));
+        }
+        assert_eq!(BudgetFilter::parse(""), Some(BudgetFilter::All));
+        assert_eq!(BudgetFilter::parse("snoozed"), None);
+        for m in AutoAssign::ALL {
+            assert_eq!(AutoAssign::parse(m.as_str()), Some(m));
+        }
+        assert_eq!(AutoAssign::parse(""), None);
     }
 
     #[test]

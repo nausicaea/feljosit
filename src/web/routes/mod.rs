@@ -36,6 +36,8 @@ pub fn dispatch(ctx: &mut Ctx<'_>) -> Result<Response> {
 
         (["budget"], true, _) => budget::budget_page(ctx),
         (["budget", "assign"], _, true) => budget::assign(ctx),
+        (["budget", "target"], _, true) => budget::set_target(ctx),
+        (["budget", "auto-assign"], _, true) => budget::auto_assign(ctx),
 
         (["accounts"], true, _) => accounts::accounts_page(ctx),
         (["accounts"], _, true) => accounts::create_account(ctx),
@@ -88,7 +90,7 @@ fn known_path(segments: &[&str]) -> bool {
             | ["settings", "password"]
             | ["theme"]
             | ["budget"]
-            | ["budget", "assign"]
+            | ["budget", "assign" | "target" | "auto-assign"]
             | ["accounts"]
             | ["accounts", _]
             | ["accounts", _, "close" | "edit"]

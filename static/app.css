@@ -172,6 +172,32 @@ table.budget input[name="amount"] { width: 9rem; text-align: right; font-variant
 .pill.neg { background: var(--neg-bg); color: var(--neg); }
 .pill.zero { background: var(--zero-bg); color: var(--muted); }
 
+/* Budget: the filters, the target of a category and the Auto-Assign panel. */
+.budget-filters { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 12px; }
+.budget-filters a { border: 1px solid var(--border); background: var(--surface); }
+.budget-filters .count { color: var(--muted); font-size: 0.8rem; margin-left: 4px; }
+.budget-layout { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) 260px; align-items: start; }
+.budget-layout > aside { margin: 0; position: sticky; top: 16px; }
+@media (max-width: 900px) {
+  .budget-layout { grid-template-columns: minmax(0, 1fr); }
+  .budget-layout > aside { position: static; }
+}
+.category-cell { display: flex; gap: 8px; align-items: center; }
+table.budget input.select { min-height: 0; margin: 0; }
+details.target { margin: 2px 0 0; }
+details.target summary { cursor: pointer; color: var(--muted); font-size: 0.8rem; font-weight: 400; }
+details.target form { margin-top: 6px; }
+details.target input[name="amount"] { width: 8rem; }
+meter.target-meter { display: block; width: 100%; height: 6px; margin-top: 4px; }
+.auto-assign form { display: grid; gap: 6px; }
+.auto-assign hr { border: none; border-top: 1px solid var(--border); margin: 4px 0; width: 100%; }
+.auto-assign button.method {
+  display: flex; justify-content: space-between; gap: 8px; width: 100%;
+  background: var(--zero-bg); color: var(--text); border-color: var(--border); font-weight: 400; text-align: left;
+}
+.auto-assign button.method .num { font-weight: 600; }
+.auto-assign button.method .zero { color: var(--muted); font-weight: 400; }
+
 .filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
 .memo input { width: 100%; margin-top: 4px; font-size: 0.85rem; min-height: 28px; padding: 3px 6px; }
 .transactions select { max-width: 220px; }

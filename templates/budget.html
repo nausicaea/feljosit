@@ -30,26 +30,57 @@
 </p>
 {% endif %}
 
+<nav class="tabs budget-filters" aria-label="Filter the categories">
+  {% for f in filters %}
+  <a href="{{ f.url }}"{% if f.active %} aria-current="page"{% endif %}>{{ f.label }} <span class="count">{{ f.count }}</span></a>
+  {% endfor %}
+</nav>
+
+<div class="budget-layout">
+<div>
 <table class="budget">
   <thead>
-    <tr><th scope="col">Category</th><th scope="col" class="num">Assigned</th><th scope="col" class="num">Activity</th><th scope="col" class="num">Available</th></tr>
+    <tr>
+      <th scope="col"><input type="checkbox" class="select" aria-label="Select all categories" data-select-all hidden> Category</th>
+      <th scope="col" class="num">Assigned</th><th scope="col" class="num">Activity</th><th scope="col" class="num">Available</th>
+    </tr>
   </thead>
   {% for group in data.groups %}
   <tbody>
     <tr class="group-row">
-      <th scope="rowgroup">{{ group.name }}</th>
+      <th scope="rowgroup"><input type="checkbox" class="select" aria-label="Select the categories of {{ group.name }}" data-select-group hidden> {{ group.name }}</th>
       <td class="num" data-label="Assigned">{{ group.assigned | money }}</td>
       <td class="num" data-label="Activity">{{ group.activity | money }}</td>
       <td class="num" data-label="Available">{{ group.available | money }}</td>
     </tr>
     {% for row in group.rows %}
     <tr id="cat-{{ row.category_id }}">
-      <th scope="row"><a href="/transactions?category={{ row.category_id }}">{{ row.name }}</a></th>
+      <th scope="row">
+        <div class="category-cell">
+          <input type="checkbox" class="select" name="category_id" value="{{ row.category_id }}" form="auto-assign" aria-label="Select {{ row.name }}"{% for method, change in row.changes | items %} data-change-{{ method }}="{{ change }}"{% endfor %}>
+          <a href="/transactions?category={{ row.category_id }}">{{ row.name }}</a>
+        </div>
+        <details class="target">
+          <summary>{% if row.target is none %}Set a target{% elif row.underfunded > 0 %}{{ budget_currency }} {{ row.underfunded | money }} needed this month{% else %}Funded{% endif %}</summary>
+          <form method="post" action="/budget/target" class="inline-form">
+            {{ csrf() }}
+            <input type="hidden" name="category_id" value="{{ row.category_id }}">
+            <input type="hidden" name="month" value="{{ month_param }}">
+            <input type="hidden" name="filter" value="{{ filter }}">
+            <input name="amount" value="{{ row.target | money if row.target is not none }}" inputmode="decimal" placeholder="Each month" aria-label="Monthly target of {{ row.name }}">
+            <button type="submit">Save</button>
+          </form>
+        </details>
+        {% if row.target is not none %}
+        <meter class="target-meter {{ 'funded' if row.underfunded == 0 }}" min="0" max="{{ row.target }}" value="{{ row.assigned }}" aria-label="Assigned of the target of {{ row.name }}"></meter>
+        {% endif %}
+      </th>
       <td class="num" data-label="Assigned">
         <form method="post" action="/budget/assign" class="assign">
           {{ csrf() }}
           <input type="hidden" name="category_id" value="{{ row.category_id }}">
           <input type="hidden" name="month" value="{{ month_param }}">
+          <input type="hidden" name="filter" value="{{ filter }}">
           <input name="amount" value="{{ row.assigned | money }}" inputmode="decimal" aria-label="Assigned to {{ row.name }}" data-autosubmit-change>
         </form>
       </td>
@@ -58,7 +89,29 @@
     </tr>
     {% endfor %}
   </tbody>
+  {% else %}
+  <tbody><tr><td colspan="4">No category matches the filter.</td></tr></tbody>
   {% endfor %}
 </table>
 <p class="hint">Type an amount in "Assigned" and press Enter. A positive "Available" value moves to the next month. Overspending reduces "Ready to Assign" in the next month.</p>
+</div>
+
+<aside class="card auto-assign">
+  <h2>Auto-Assign</h2>
+  <p class="hint" data-scope data-total="{{ shown }}">The methods change {{ 'the category' if shown == 1 else 'the ' ~ shown ~ ' categories' }} of the list. Select categories to change only them.</p>
+  <form id="auto-assign" method="post" action="/budget/auto-assign" data-exponent="{{ exponent }}">
+    {{ csrf() }}
+    <input type="hidden" name="month" value="{{ month_param }}">
+    <input type="hidden" name="filter" value="{{ filter }}">
+    {% for m in methods %}
+    {% if loop.index in [2, 6] %}<hr>{% endif %}
+    <button type="submit" name="method" value="{{ m.value }}" class="method" data-method="{{ m.value }}"{% if m.confirm %} data-confirm="{{ m.label }}: change the assigned amounts?"{% endif %}>
+      <span>{{ m.label }}</span>
+      <span class="num {{ 'zero' if m.total == 0 }}" data-total>{{ m.total | money }}</span>
+    </button>
+    {% endfor %}
+  </form>
+  <p class="hint">Each amount is the change of "Assigned". The averages use the last 12 months.</p>
+</aside>
+</div>
 {% endblock %}

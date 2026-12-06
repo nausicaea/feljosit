@@ -885,3 +885,58 @@ fn setup_is_refused_through_a_reverse_proxy() {
     assert_eq!(response.status, 403);
     assert_eq!(test.scalar::<i64>("SELECT count(*) FROM users"), 0);
 }
+
+#[test]
+fn budget_filters_targets_and_auto_assign() {
+    let test = TestApp::new();
+    let (mut http, token) = test.anna();
+    let groceries = test.scalar::<i64>("SELECT id FROM categories WHERE name = 'Groceries'").to_string();
+    let page = http.get("/budget?month=2026-10").text();
+    assert!(page.contains("Auto-Assign"));
+    assert!(page.contains(r#"href="/budget?month=2026-10&amp;filter=underfunded""#), "{page}");
+    assert_eq!(http.get("/budget?month=2026-10&filter=snoozed").status, 422);
+
+    // A target makes the category underfunded.
+    let response = http.post_no_follow(
+        "/budget/target",
+        &[
+            ("csrf_token", &token),
+            ("category_id", &groceries),
+            ("month", "2026-10"),
+            ("filter", "underfunded"),
+            ("amount", "400"),
+        ],
+    );
+    assert_eq!(response.location(), format!("/budget?month=2026-10&filter=underfunded#cat-{groceries}"));
+    let page = http.get("/budget?month=2026-10&filter=underfunded").text();
+    assert!(page.contains("400.00 needed this month"), "{page}");
+    assert!(!page.contains("Eating out"));
+
+    // Auto-Assign "Underfunded" assigns the target.
+    let response = http.post(
+        "/budget/auto-assign",
+        &[("csrf_token", &token), ("month", "2026-10"), ("filter", "all"), ("method", "underfunded")],
+    );
+    assert!(response.text().contains("&#34;Underfunded&#34; changed 1 category."), "{}", response.text());
+    let assigned: i64 = test.scalar("SELECT amount_minor FROM budget_assignments WHERE month = '2026-10-01'");
+    assert_eq!(assigned, 40000);
+    assert!(http.get("/budget?month=2026-10&filter=underfunded").text().contains("No category matches"));
+
+    // Not valid: an unknown method, an unknown filter, a category ID that is not a number.
+    for form in [
+        [("method", "everything"), ("filter", "all"), ("category_id", "1")],
+        [("method", "reset-assigned"), ("filter", "x"), ("category_id", "1")],
+        [("method", "reset-assigned"), ("filter", "all"), ("category_id", "abc")],
+    ] {
+        let mut data = vec![("csrf_token", token.as_str()), ("month", "2026-10")];
+        data.extend(form);
+        assert_eq!(http.post_no_follow("/budget/auto-assign", &data).status, 422);
+    }
+    // No CSRF token: no change.
+    let response = http.post_no_follow(
+        "/budget/auto-assign",
+        &[("month", "2026-10"), ("filter", "all"), ("method", "reset-assigned")],
+    );
+    assert_eq!(response.status, 403);
+    assert_eq!(test.scalar::<i64>("SELECT amount_minor FROM budget_assignments"), 40000);
+}
