@@ -215,6 +215,7 @@ The database is one file: `feljosit.sqlite3` in the data directory.
 - [Security policy](SECURITY.md)
 - [Contributing](CONTRIBUTING.md) (with the procedure to build Feljosit from the source code)
 - [Writing rules (ASD-STE100)](docs/writing-style.md)
+- [Instructions for coding agents](AGENTS.md)
 
 ## Authorship
 
