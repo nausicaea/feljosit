@@ -63,6 +63,85 @@ fn best<'a>(candidate: &Candidate, others: &[&'a Candidate]) -> Option<&'a Candi
     if found.len() == 1 { Some(found[0]) } else { None }
 }
 
+/// The currency and the amount without sign. Only transactions with the same key can match.
+type Key = (String, i64);
+
+/// The transactions that can be part of a transfer, by currency and amount without sign.
+#[derive(Default)]
+struct Candidates {
+    /// The keys of the outflows, in the order of the first outflow.
+    keys: Vec<Key>,
+    outflows: HashMap<Key, Vec<Candidate>>,
+    inflows: HashMap<Key, Vec<Candidate>>,
+}
+
+impl Candidates {
+    /// Read the uncategorised transactions of the user, from [`MAX_DAYS`] days before `start` to [`MAX_DAYS`]
+    /// days after `end`.
+    fn load(conn: &Connection, user_id: i64, start: Option<Date>, end: Option<Date>) -> Result<Self> {
+        let mut sql = String::from(
+            "SELECT t.id, t.account_id, t.booking_date, t.amount_minor, t.currency, a.on_budget \
+             FROM transactions t JOIN accounts a ON t.account_id = a.id \
+             WHERE t.user_id = ?1 AND t.is_transfer = 0 AND t.category_id IS NULL \
+             AND t.source != ?2 AND t.amount_minor != 0",
+        );
+        let mut values: Vec<rusqlite::types::Value> =
+            vec![user_id.into(), TransactionSource::StartingBalance.as_str().to_string().into()];
+        if let Some(start) = start {
+            values.push(date_text(dates::add_days(start, -MAX_DAYS)).into());
+            sql.push_str(&format!(" AND t.booking_date >= ?{}", values.len()));
+        }
+        if let Some(end) = end {
+            values.push(date_text(dates::add_days(end, MAX_DAYS)).into());
+            sql.push_str(&format!(" AND t.booking_date <= ?{}", values.len()));
+        }
+        sql.push_str(" ORDER BY t.id");
+        let mut candidates = Candidates::default();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| {
+            Ok((
+                Candidate {
+                    id: row.get(0)?,
+                    account_id: row.get(1)?,
+                    booking_date: parse_date(&row.get::<_, String>(2)?),
+                    on_budget: row.get(5)?,
+                },
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?;
+        for row in rows {
+            let (candidate, amount, currency) = row?;
+            candidates.add(candidate, amount, currency);
+        }
+        Ok(candidates)
+    }
+
+    fn add(&mut self, candidate: Candidate, amount: i64, currency: String) {
+        let key = (currency, amount.abs());
+        if amount < 0 {
+            if !self.outflows.contains_key(&key) {
+                self.keys.push(key.clone());
+            }
+            self.outflows.entry(key).or_default().push(candidate);
+        } else {
+            self.inflows.entry(key).or_default().push(candidate);
+        }
+    }
+
+    /// The partner of the outflow `out`: the only nearest inflow, if `out` is also the only nearest outflow of
+    /// this inflow. Pairs in `rejected` are not possible.
+    fn mutual_best(&self, key: &Key, out: &Candidate, rejected: &HashSet<(i64, i64)>) -> Option<&Candidate> {
+        let received = self.inflows.get(key)?;
+        let allowed: Vec<&Candidate> =
+            received.iter().filter(|c| !rejected.contains(&(out.id, c.id))).collect();
+        let partner = best(out, &allowed)?;
+        let others: Vec<&Candidate> =
+            self.outflows.get(key)?.iter().filter(|c| !rejected.contains(&(c.id, partner.id))).collect();
+        best(partner, &others).is_some_and(|b| b.id == out.id).then_some(partner)
+    }
+}
+
 /// Mark the matching pairs of transactions as transfers. Return the pairs
 /// (outflow ID, inflow ID).
 ///
@@ -74,72 +153,15 @@ pub fn match_transfers(
     start: Option<Date>,
     end: Option<Date>,
 ) -> Result<Vec<(i64, i64)>> {
-    let mut sql = String::from(
-        "SELECT t.id, t.account_id, t.booking_date, t.amount_minor, t.currency, a.on_budget \
-         FROM transactions t JOIN accounts a ON t.account_id = a.id \
-         WHERE t.user_id = ?1 AND t.is_transfer = 0 AND t.category_id IS NULL \
-         AND t.source != ?2 AND t.amount_minor != 0",
-    );
-    let mut values: Vec<rusqlite::types::Value> =
-        vec![user_id.into(), TransactionSource::StartingBalance.as_str().to_string().into()];
-    if let Some(start) = start {
-        values.push(date_text(dates::add_days(start, -MAX_DAYS)).into());
-        sql.push_str(&format!(" AND t.booking_date >= ?{}", values.len()));
-    }
-    if let Some(end) = end {
-        values.push(date_text(dates::add_days(end, MAX_DAYS)).into());
-        sql.push_str(&format!(" AND t.booking_date <= ?{}", values.len()));
-    }
-    sql.push_str(" ORDER BY t.id");
-
-    // Group by currency and absolute amount: only these can match.
-    let mut keys: Vec<(String, i64)> = Vec::new();
-    let mut outflows: HashMap<(String, i64), Vec<Candidate>> = HashMap::new();
-    let mut inflows: HashMap<(String, i64), Vec<Candidate>> = HashMap::new();
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| {
-        Ok((
-            Candidate {
-                id: row.get(0)?,
-                account_id: row.get(1)?,
-                booking_date: parse_date(&row.get::<_, String>(2)?),
-                on_budget: row.get(5)?,
-            },
-            row.get::<_, i64>(3)?,
-            row.get::<_, String>(4)?,
-        ))
-    })?;
-    for row in rows {
-        let (candidate, amount, currency) = row?;
-        let key = (currency, amount.abs());
-        if amount < 0 {
-            if !outflows.contains_key(&key) {
-                keys.push(key.clone());
-            }
-            outflows.entry(key).or_default().push(candidate);
-        } else {
-            inflows.entry(key).or_default().push(candidate);
-        }
-    }
-
+    let candidates = Candidates::load(conn, user_id, start, end)?;
     let in_range = |date: Date| start.is_none_or(|s| date >= s) && end.is_none_or(|e| date <= e);
     let rejected = rejected_pairs(conn, user_id)?;
     let mut pairs = Vec::new();
-    let empty = Vec::new();
-    for key in &keys {
-        let sent = &outflows[key];
-        let received = inflows.get(key).unwrap_or(&empty);
-        for out in sent {
-            let allowed: Vec<&Candidate> =
-                received.iter().filter(|c| !rejected.contains(&(out.id, c.id))).collect();
-            let Some(partner) = best(out, &allowed) else {
+    for key in &candidates.keys {
+        for out in &candidates.outflows[key] {
+            let Some(partner) = candidates.mutual_best(key, out, &rejected) else {
                 continue;
             };
-            let others: Vec<&Candidate> =
-                sent.iter().filter(|c| !rejected.contains(&(c.id, partner.id))).collect();
-            if best(partner, &others).is_none_or(|b| b.id != out.id) {
-                continue;
-            }
             if !(in_range(out.booking_date) || in_range(partner.booking_date)) {
                 continue;
             }
@@ -318,4 +340,52 @@ pub fn before_delete(conn: &Connection, tx_id: i64) -> Result<()> {
         conn.execute("UPDATE transactions SET is_transfer = 0 WHERE id = ?1", [pair.partner_of(tx_id)])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn candidate(id: i64, account_id: i64, day: u32) -> Candidate {
+        Candidate { id, account_id, booking_date: dates::ymd(2026, 3, day).unwrap(), on_budget: true }
+    }
+
+    fn candidates(outflows: &[(i64, i64, u32)], inflows: &[(i64, i64, u32)]) -> Candidates {
+        let mut found = Candidates::default();
+        for (id, account, day) in outflows {
+            found.add(candidate(*id, *account, *day), -500, "CHF".into());
+        }
+        for (id, account, day) in inflows {
+            found.add(candidate(*id, *account, *day), 500, "CHF".into());
+        }
+        found
+    }
+
+    fn partner(found: &Candidates, out: usize, rejected: &[(i64, i64)]) -> Option<i64> {
+        let key = &found.keys[0];
+        let rejected: HashSet<(i64, i64)> = rejected.iter().copied().collect();
+        found.mutual_best(key, &found.outflows[key][out], &rejected).map(|c| c.id)
+    }
+
+    #[test]
+    fn nearest_inflow_on_an_other_account_is_the_partner() {
+        let found = candidates(&[(1, 10, 1)], &[(2, 20, 2), (3, 20, 5), (4, 10, 1)]);
+        assert_eq!(found.keys, vec![("CHF".to_string(), 500)]);
+        assert_eq!(partner(&found, 0, &[]), Some(2));
+        assert_eq!(partner(&found, 0, &[(1, 2)]), Some(3));
+    }
+
+    #[test]
+    fn ambiguous_or_distant_pairs_are_not_found() {
+        // Two inflows with the same distance.
+        assert_eq!(partner(&candidates(&[(1, 10, 3)], &[(2, 20, 2), (3, 30, 4)]), 0, &[]), None);
+        // The inflow has a nearer outflow.
+        let found = candidates(&[(1, 10, 1), (5, 30, 4)], &[(2, 20, 4)]);
+        assert_eq!(partner(&found, 0, &[]), None);
+        assert_eq!(partner(&found, 1, &[]), Some(2));
+        // More than MAX_DAYS days.
+        assert_eq!(partner(&candidates(&[(1, 10, 1)], &[(2, 20, 6)]), 0, &[]), None);
+        // No inflow.
+        assert_eq!(partner(&candidates(&[(1, 10, 1)], &[]), 0, &[]), None);
+    }
 }
