@@ -27,7 +27,8 @@ The replacements:
 
 - An HTTP/1.1 server with `std::net` (`src/web/server.rs`): one thread for each connection, at most 64
   connections, one request for each connection, time limits, header limits (64 KiB, 100 lines) and the body
-  limit. It refuses `Transfer-Encoding` (no request smuggling) and header values with line ends.
+  limit. It refuses `Transfer-Encoding` (no request smuggling) and header values with line ends. A panic in a
+  handler gives status 500.
 - The browser start, the password prompt, the data directory, the CSV fields, the encodings and the test
   directories use small functions in the project.
 

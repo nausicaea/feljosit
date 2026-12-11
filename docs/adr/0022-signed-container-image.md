@@ -23,7 +23,8 @@ We use option 3:
 - Without a build argument, the `Dockerfile` compiles from the source code. CI builds and tests this image for
   each pull request.
 - The image goes to `ghcr.io/nausicaea/feljosit`, with OCI labels, a SLSA provenance and an SBOM.
-- Cosign signs the digest without a key (Sigstore keyless), and the workflow verifies the signature.
+- Cosign signs the digest without a key (Sigstore keyless), and the workflow verifies the signature. The
+  signature is in the public Rekor transparency log.
 - The image sets `FELJOSIT_HOST=0.0.0.0`. The README tells users to publish the port only on `127.0.0.1`.
 - Feljosit is process 1, so it handles `SIGTERM` and `SIGINT`: it waits a maximum of 5 seconds for the open
   requests and closes the database.

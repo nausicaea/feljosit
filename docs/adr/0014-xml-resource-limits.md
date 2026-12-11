@@ -38,3 +38,5 @@ We use option 1:
 - Good: One upload cannot stop the server or use much memory, and a bad file gives an error message.
 - Bad: A ZIP file with more than 25 MB of XML is refused. The user imports the files one by one.
 - Bad: Imports of different users wait for each other.
+- Bad: A file with many attributes on one element can still use approximately 280 MB of memory before the
+  limit has an effect, because libexpat reads all attributes first. The upload limit of 10 MB limits this.

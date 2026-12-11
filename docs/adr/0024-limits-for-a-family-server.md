@@ -28,11 +28,12 @@ Behind a reverse proxy, all connections come from the proxy, and a client can se
   address or the IPv6 /64 network.
 - After 5 failed logins from one client, the user is locked for 15 minutes for that client. After 50 from all
   clients, the user is locked for all clients. A login, or `feljosit set-password`, resets the counters. The
-  response does not show a lock.
+  counters of clients without a lock are deleted after 24 hours. The response does not show a lock.
 - Passwords from the command line are temporary unless `--permanent` is given. With a temporary password, the
   user can only change the password or log out. The new password must be different.
 - The headers must arrive in 10 seconds, and the request in 120 seconds (else 408). One client can have a
-  maximum of 16 connections.
+  maximum of 16 connections. Behind a trusted proxy, the server counts a connection
+  after the headers, before the body. The log shows the client address, not the proxy.
 
 ## Consequences
 
