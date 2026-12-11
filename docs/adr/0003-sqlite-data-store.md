@@ -5,8 +5,7 @@
 
 ## Context
 
-The application has few users and little data (some thousand transactions each
-year). The data must be easy to back up. The installation must be simple.
+The application has few users and little data. The backup and the installation must be simple.
 
 ## Options
 
@@ -16,23 +15,14 @@ year). The data must be easy to back up. The installation must be simple.
 
 ## Decision
 
-We use SQLite in WAL mode. Alembic manages the schema. The application applies
-the migrations when it starts.
+We use SQLite in WAL mode, with `PRAGMA secure_delete=ON`. The application applies the migrations when it
+starts. The database file has mode `0600` and the data directory has mode `0700`.
 
-The database file has mode `0600` and the data directory has mode `0700`.
-Thus only the owner of the files can read them. The application sets
-`PRAGMA secure_delete=ON`. Thus SQLite writes zeros over deleted data.
-
-We do not use SQLCipher. The Python bindings need a special build, and this
-makes the installation and the maintenance difficult. We recommend full-disk
-encryption of the operating system (FileVault, BitLocker, LUKS) instead.
-
-Some reports use SQLite date functions (`date(x, 'start of month')`).
+We do not use SQLCipher, because its bindings need a special build (see also ADR-0015). We recommend
+full-disk encryption instead. Some reports use SQLite date functions.
 
 ## Consequences
 
-- Good: A backup is one copy of one file.
-- Good: No database server is necessary.
-- Bad: The data is not encrypted by the application. The security relies on
-  full-disk encryption and on file permissions.
+- Good: A backup is one copy of one file, and no database server is necessary.
+- Bad: The security of the data at rest relies on full-disk encryption and file permissions.
 - Bad: A change to another database needs changes in the reports.

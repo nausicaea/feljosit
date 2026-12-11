@@ -22,6 +22,7 @@ Feljosit is not designed for the open internet.
 > sessions. A human gave the requirements, examined the results and merged the changes.
 >
 > - Model: Claude Opus 5.5 (`claude-opus-5-5`), through Claude Code
+> - Development time: 2026-11-25 to 2026-12-06
 > - See [Authorship](#authorship).
 
 ## Features
@@ -219,27 +220,15 @@ The database is one file: `feljosit.sqlite3` in the data directory.
 
 ## Authorship
 
-Claude, an AI model of Anthropic, wrote this project with Claude Code: all the
-source code (first in Python, then in Rust), the tests, the templates, the
-documentation, the architecture decision records and the CI workflows.
-
-The maintainer gave the requirements and the decisions, examined the changes and
-merged them. The maintainer made only these changes without Claude:
+Claude wrote all the source code (first in Python, then in Rust), the tests, the templates, the
+documentation, the ADRs and the CI workflows. The maintainer gave the requirements and the decisions,
+examined the changes and merged them. The maintainer made only these changes without Claude:
 
 - The version changes with `cz bump` (version numbers and changelog).
 - One change to `.pre-commit-config.yaml` on 25 November 2026.
+- The authorship note in this file on 27 November 2026 (#32).
 
-The Git history shows the work of Claude: each such commit has the trailer
-`Co-Authored-By: Claude` or has Claude as its author.
-
-The time frame of the development:
-
-| Date | Work |
-| --- | --- |
-| 25 November 2026 | The first commit (16:59 UTC). The Python version 0.1.0 and 0.2.0. |
-| 26 November 2026 | The Python version 0.3.0. The rewrite in Rust as one executable file (0.4.0). |
-
-All of the work took less than two days.
+Each commit of Claude has the trailer `Co-Authored-By: Claude` or has Claude as its author.
 
 ## Licence
 
