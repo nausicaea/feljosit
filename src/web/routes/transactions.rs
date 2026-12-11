@@ -2,35 +2,24 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use minijinja::context;
-use minijinja::value::Value;
-use rusqlite::types::Value as SqlValue;
-
 use super::redirect;
 use super::reports::{calendar_years, year_range};
-use crate::dates::Date;
 use crate::db::date_text;
-use crate::iban::normalise_iban;
-use crate::models::{Account, CategoryGroup, Transaction, TransactionSource, TransferMethod, TransferStatus};
-use crate::money::{Decimal, exponent, parse_user_amount, parse_user_decimal};
+use crate::models::{Account, CategoryGroup, Transaction, TransactionSource};
+use crate::money::{exponent, parse_user_amount};
 use crate::services::accounts::{self, ManualTransaction};
 use crate::services::categorise::{self, owned_transaction};
 use crate::services::{Error as ServiceError, transfers};
 use crate::web::render::urlencode_pairs;
 use crate::web::{AppError, Auth, Ctx, Params, ParamsExt, Response, Result, parse_iso_date};
+use minijinja::context;
+use minijinja::value::Value;
+
+mod filter;
+
+use filter::{CATEGORY_FILTERS, DIRECTIONS, FilterFields, ListFilter, currencies, list_filter};
 
 pub const PAGE_SIZE: i64 = 100;
-
-/// The special values of the category filter. A number is a category ID.
-const CATEGORY_FILTERS: &[(&str, &str)] = &[
-    ("uncategorised", "— Uncategorised —"),
-    ("transfers", "All transfers"),
-    ("matched", "Transfers found from the amount"),
-    ("unmatched", "Unmatched transfers (no partner)"),
-];
-
-/// The values of the direction filter.
-const DIRECTIONS: &[(&str, &str)] = &[("outflow", "Outflows (−)"), ("inflow", "Inflows (+)")];
 
 /// The sort orders of the transaction list. The empty value is the default.
 const SORT_ORDERS: &[(&str, &str)] = &[
@@ -63,244 +52,6 @@ fn ordered_map(items: &[(&str, &str)]) -> Value {
 
 fn is_digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
-}
-
-fn escape_like(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
-}
-
-/// SQL conditions with their parameters.
-#[derive(Default)]
-struct Conditions {
-    sql: Vec<String>,
-    values: Vec<SqlValue>,
-}
-
-impl Conditions {
-    /// Add a condition. `?` in `sql` is the next parameter.
-    fn push(&mut self, sql: &str, values: Vec<SqlValue>) {
-        let mut out = String::new();
-        let mut values = values.into_iter();
-        for ch in sql.chars() {
-            if ch == '?' {
-                self.values.push(values.next().expect("a value for each parameter"));
-                out.push_str(&format!("?{}", self.values.len()));
-            } else {
-                out.push(ch);
-            }
-        }
-        self.sql.push(out);
-    }
-
-    fn where_clause(&self) -> String {
-        self.sql.join(" AND ")
-    }
-}
-
-fn pair_ids(user_id: i64, method: Option<TransferMethod>) -> String {
-    let method = method.map(|m| format!(" AND method = '{}'", m.as_str())).unwrap_or_default();
-    let conditions =
-        format!("user_id = {user_id} AND status = '{}'{method}", TransferStatus::Active.as_str());
-    format!(
-        "(t.id IN (SELECT outflow_id FROM transfer_pairs WHERE {conditions}) \
-         OR t.id IN (SELECT inflow_id FROM transfer_pairs WHERE {conditions}))"
-    )
-}
-
-/// The conditions of the filters of the transaction list.
-struct ListFilter {
-    conditions: Conditions,
-    /// The query parameters of the filters, without the empty values.
-    params: Vec<(String, String)>,
-    category: String,
-    direction: String,
-    amount_min: String,
-    amount_max: String,
-    date_from: String,
-    date_to: String,
-    /// An error message for the amount filter or the date filter, or `None`.
-    error: Option<String>,
-}
-
-fn currencies(ctx: &Ctx<'_>, user_id: i64) -> Result<Vec<String>> {
-    let mut stmt = ctx.db.prepare("SELECT DISTINCT currency FROM transactions WHERE user_id = ?1")?;
-    let rows = stmt.query_map([user_id], |row| row.get(0))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-/// A limit of the amount filter. An empty text: no limit. The limit applies to the
-/// amount without its sign.
-fn amount_limit(text: &str) -> std::result::Result<Option<Decimal>, ()> {
-    if text.trim().is_empty() {
-        return Ok(None);
-    }
-    parse_user_decimal(text).map(|d| Some(d.abs())).map_err(|_| ())
-}
-
-/// `value × 10^exp`, rounded up or down. `value` has a maximum of 3 decimal places.
-fn scaled(value: &Decimal, exp: u32, up: bool) -> i128 {
-    let thousandths = value.thousandths();
-    let numerator = thousandths * 10i128.pow(exp);
-    let floor = numerator.div_euclid(1000);
-    if up && numerator.rem_euclid(1000) != 0 { floor + 1 } else { floor }
-}
-
-struct FilterInput<'a> {
-    account: Option<i64>,
-    category: &'a str,
-    q: &'a str,
-    direction: &'a str,
-    amount_min: &'a str,
-    amount_max: &'a str,
-    /// The first and the last booking date. The filter includes both dates.
-    date_from: Option<Date>,
-    date_to: Option<Date>,
-}
-
-/// Make the conditions of the filters. Unknown values: no filter.
-///
-/// The transaction list and "Select all matching transactions" use this function. Thus
-/// both use the same transactions.
-fn list_filter(ctx: &Ctx<'_>, auth: &Auth, input: &FilterInput<'_>) -> Result<ListFilter> {
-    let user_id = auth.user.id;
-    let mut category = input.category.to_string();
-    if !(CATEGORY_FILTERS.iter().any(|(k, _)| *k == category) || is_digits(&category)) {
-        category.clear();
-    }
-    let mut c = Conditions::default();
-    c.push("t.user_id = ?", vec![user_id.into()]);
-    if let Some(account) = input.account {
-        c.push("t.account_id = ?", vec![account.into()]);
-    }
-    match category.as_str() {
-        "uncategorised" => c.push("t.category_id IS NULL AND t.is_transfer = 0 AND a.on_budget = 1", vec![]),
-        "transfers" => c.push("t.is_transfer = 1", vec![]),
-        "matched" => c.push(
-            &format!("t.is_transfer = 1 AND {}", pair_ids(user_id, Some(TransferMethod::Match))),
-            vec![],
-        ),
-        "unmatched" => c.push(&format!("t.is_transfer = 1 AND NOT {}", pair_ids(user_id, None)), vec![]),
-        "" => {}
-        digits => match digits.parse::<i64>() {
-            Ok(id) => c.push("t.category_id = ?", vec![id.into()]),
-            Err(_) => c.push("0", vec![]),
-        },
-    }
-    let direction = if DIRECTIONS.iter().any(|(k, _)| *k == input.direction) { input.direction } else { "" };
-    match direction {
-        "outflow" => c.push("t.amount_minor < 0", vec![]),
-        "inflow" => c.push("t.amount_minor > 0", vec![]),
-        _ => {}
-    }
-    let mut error = None;
-    let (mut amount_min, mut amount_max) = (input.amount_min.to_string(), input.amount_max.to_string());
-    let (minimum, maximum) = match (amount_limit(&amount_min), amount_limit(&amount_max)) {
-        (Ok(min), Ok(max)) => (min, max),
-        _ => {
-            error = Some(
-                "The amount filter is not valid. Type an amount, for example 300 or 1'250.50.".to_string(),
-            );
-            amount_min.clear();
-            amount_max.clear();
-            (None, None)
-        }
-    };
-    if let (Some(min), Some(max)) = (&minimum, &maximum)
-        && min.thousandths() > max.thousandths()
-    {
-        error = Some("The minimum amount is more than the maximum amount.".to_string());
-    }
-    if minimum.is_some() || maximum.is_some() {
-        // The limits are in the currency of each transaction. Thus the filter makes one
-        // condition for each currency of the user.
-        let mut alternatives = Vec::new();
-        let mut values = Vec::new();
-        for currency in currencies(ctx, user_id)? {
-            let exp = exponent(&currency);
-            let mut parts = vec!["t.currency = ?".to_string()];
-            values.push(SqlValue::from(currency));
-            if let Some(min) = &minimum {
-                parts.push("abs(t.amount_minor) >= ?".into());
-                values.push(SqlValue::from(
-                    scaled(min, exp, true).clamp(i64::MIN as i128, i64::MAX as i128) as i64
-                ));
-            }
-            if let Some(max) = &maximum {
-                parts.push("abs(t.amount_minor) <= ?".into());
-                values.push(SqlValue::from(
-                    scaled(max, exp, false).clamp(i64::MIN as i128, i64::MAX as i128) as i64,
-                ));
-            }
-            alternatives.push(format!("({})", parts.join(" AND ")));
-        }
-        if alternatives.is_empty() {
-            c.push("0", vec![]);
-        } else {
-            c.push(&format!("({})", alternatives.join(" OR ")), values);
-        }
-    }
-    let (mut date_from, mut date_to) = (input.date_from, input.date_to);
-    if let (Some(from), Some(to)) = (date_from, date_to)
-        && from > to
-    {
-        error = Some("The start date must be on or before the end date.".to_string());
-        (date_from, date_to) = (None, None);
-    }
-    if let Some(from) = date_from {
-        c.push("t.booking_date >= ?", vec![date_text(from).into()]);
-    }
-    if let Some(to) = date_to {
-        c.push("t.booking_date <= ?", vec![date_text(to).into()]);
-    }
-    let q = input.q.trim();
-    if !q.is_empty() {
-        let pattern = format!("%{}%", escape_like(q));
-        let mut sql = "(lower(t.counterparty) LIKE lower(?) ESCAPE '\\' \
-             OR lower(t.description) LIKE lower(?) ESCAPE '\\' \
-             OR lower(t.memo) LIKE lower(?) ESCAPE '\\'"
-            .to_string();
-        let mut values: Vec<SqlValue> = vec![pattern.clone().into(), pattern.clone().into(), pattern.into()];
-        // The IBANs are stored without spaces: "CH93 0076" finds "CH9300762…". Only a
-        // text with a digit and 4 or more characters can be part of an IBAN. Else a
-        // search for "ch" finds all Swiss IBANs.
-        let compact = normalise_iban(input.q);
-        if compact.chars().count() >= 4 && compact.chars().any(|ch| ch.is_ascii_digit()) {
-            sql.push_str(" OR lower(t.counterparty_iban) LIKE lower(?) ESCAPE '\\'");
-            values.push(format!("%{}%", escape_like(&compact)).into());
-        }
-        sql.push(')');
-        c.push(&sql, values);
-    }
-    let iso = |d: Option<Date>| d.map(date_text).unwrap_or_default();
-    let (date_from_text, date_to_text) = (iso(date_from), iso(date_to));
-    let mut params = Vec::new();
-    if let Some(account) = input.account {
-        params.push(("account".to_string(), account.to_string()));
-    }
-    for (name, value) in [
-        ("category", category.as_str()),
-        ("q", input.q),
-        ("direction", direction),
-        ("min", amount_min.trim()),
-        ("max", amount_max.trim()),
-        ("from", date_from_text.as_str()),
-        ("to", date_to_text.as_str()),
-    ] {
-        if !value.is_empty() {
-            params.push((name.to_string(), value.to_string()));
-        }
-    }
-    Ok(ListFilter {
-        conditions: c,
-        params,
-        category,
-        direction: direction.to_string(),
-        amount_min: amount_min.trim().to_string(),
-        amount_max: amount_max.trim().to_string(),
-        date_from: date_from_text,
-        date_to: date_to_text,
-        error,
-    })
 }
 
 const FROM: &str = "FROM transactions t JOIN accounts a ON t.account_id = a.id";
@@ -355,14 +106,7 @@ fn tx_view(tx: &Transaction, account: Option<&Account>) -> Value {
 pub fn transactions_page(ctx: &mut Ctx<'_>) -> Result<Response> {
     let auth = ctx.auth()?;
     let query = ctx.query.clone();
-    let account = query.optional_id("account")?;
-    let mut category = query.text("category", 20)?;
-    let q = query.text("q", 100)?;
-    let direction = query.text("direction", 10)?;
-    let amount_min = query.text("min", 32)?;
-    let amount_max = query.text("max", 32)?;
-    let date_from = query.date("from")?;
-    let date_to = query.date("to")?;
+    let mut fields = FilterFields::read(&query)?;
     let mut sort = query.text("sort", 20)?;
     let page = query.int("page")?.unwrap_or(1);
     if !(1..=100_000).contains(&page) {
@@ -372,21 +116,11 @@ pub fn transactions_page(ctx: &mut Ctx<'_>) -> Result<Response> {
     // The parameters of older links. They are the same as `category=uncategorised` and
     // `category=matched`.
     if query.boolean("uncategorised", false)? {
-        category = "uncategorised".into();
+        fields.category = "uncategorised".into();
     } else if query.boolean("matched", false)? {
-        category = "matched".into();
+        fields.category = "matched".into();
     }
-    let input = FilterInput {
-        account,
-        category: &category,
-        q: &q,
-        direction: &direction,
-        amount_min: &amount_min,
-        amount_max: &amount_max,
-        date_from,
-        date_to,
-    };
-    let found = list_filter(ctx, &auth, &input)?;
+    let found = list_filter(ctx, auth.user.id, &fields)?;
     let total = count(ctx, &found, "")?;
     // The transactions that "Select all matching transactions" changes.
     let selectable = count(ctx, &found, " AND a.on_budget = 1")?;
@@ -472,10 +206,10 @@ pub fn transactions_page(ctx: &mut Ctx<'_>) -> Result<Response> {
             return_to => format!("/transactions?{}", urlencode_pairs(&return_params)),
             accounts => account_views,
             groups => crate::web::ser(&groups),
-            filter_account => account,
+            filter_account => fields.account,
             filter_category => found.category,
             category_filters => ordered_map(CATEGORY_FILTERS),
-            q => q,
+            q => fields.q,
             filter_direction => found.direction,
             directions => ordered_map(DIRECTIONS),
             amount_min => found.amount_min,
@@ -551,13 +285,98 @@ pub fn set_category(ctx: &mut Ctx<'_>, tx_id: Result<i64>) -> Result<Response> {
     back(&target)
 }
 
-/// Give the category `target` (or "Transfer") to each transaction. Return a message.
-fn assign_category(
+/// The new category of "Change the category" for the selected transactions.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Target {
+    Transfer,
+    Uncategorised,
+    /// A category of the user.
+    Category(i64),
+    /// The form value is not a category.
+    NotValid,
+}
+
+/// Read the new category from the form value: a category ID, `none` (uncategorised) or `transfer`. A category
+/// ID of an other user: [`AppError::NotFound`].
+fn target_category(ctx: &Ctx<'_>, user_id: i64, category_id: &str) -> Result<Target> {
+    Ok(match category_id {
+        "transfer" => Target::Transfer,
+        "none" => Target::Uncategorised,
+        id if is_digits(id) => {
+            let id = id.parse().map_err(|_| AppError::NotFound)?;
+            Target::Category(categorise::owned_category(ctx.db, user_id, id)?.id)
+        }
+        _ => Target::NotValid,
+    })
+}
+
+/// The transactions to change, or the message that tells why the function changes nothing.
+enum Selection {
+    Rows(Vec<Transaction>),
+    Refused(String),
+}
+
+/// The transactions of budget accounts that agree with the filters. `expected` is the number of these
+/// transactions that the page showed. If the number is different now, the selection is refused.
+fn selected_by_filter(
     ctx: &Ctx<'_>,
-    selected: &[Transaction],
-    to_transfer: bool,
-    target: Option<i64>,
-) -> Result<String> {
+    user_id: i64,
+    fields: &FilterFields,
+    expected: Option<i64>,
+) -> Result<Selection> {
+    let found = list_filter(ctx, user_id, fields)?;
+    if let Some(error) = found.error {
+        return Ok(Selection::Refused(error));
+    }
+    let sql = format!(
+        "SELECT {} {FROM} WHERE {} AND a.on_budget = 1 ORDER BY t.id",
+        Transaction::COLUMNS.replace("transactions.", "t."),
+        found.conditions.where_clause()
+    );
+    let mut stmt = ctx.db.prepare(&sql)?;
+    let rows: Vec<Transaction> = stmt
+        .query_map(rusqlite::params_from_iter(found.conditions.values.iter()), Transaction::from_row)?
+        .collect::<rusqlite::Result<_>>()?;
+    if Some(rows.len() as i64) != expected {
+        return Ok(Selection::Refused(
+            "The matching transactions changed after the page was shown. Nothing is changed. \
+             Examine the list and do the change again."
+                .into(),
+        ));
+    }
+    Ok(Selection::Rows(rows))
+}
+
+/// The transactions with the IDs `tx_ids`, in the order of their IDs. A transaction of an other user:
+/// [`AppError::NotFound`].
+fn selected_by_ids(ctx: &Ctx<'_>, user_id: i64, tx_ids: &[i64]) -> Result<Selection> {
+    let mut ids: Vec<i64> = Vec::new();
+    for id in tx_ids {
+        if !ids.contains(id) {
+            ids.push(*id);
+        }
+    }
+    if ids.len() > PAGE_SIZE as usize {
+        return Ok(Selection::Refused(format!("Select a maximum of {PAGE_SIZE} transactions.")));
+    }
+    let mut rows = Vec::new();
+    for id in &ids {
+        match Transaction::get(ctx.db, *id)? {
+            Some(tx) if tx.user_id == user_id => rows.push(tx),
+            _ => return Err(AppError::NotFound),
+        }
+    }
+    rows.sort_by_key(|t| t.id);
+    Ok(Selection::Rows(rows))
+}
+
+/// Give the category `target` (or "Transfer") to each transaction. Return a message.
+fn assign_category(ctx: &Ctx<'_>, selected: &[Transaction], target: Target) -> Result<String> {
+    let category = match target {
+        Target::NotValid => return Err(AppError::Invalid),
+        Target::Category(id) => Some(id),
+        Target::Transfer | Target::Uncategorised => None,
+    };
     let selected_ids: HashSet<i64> = selected.iter().map(|t| t.id).collect();
     let mut changed = 0;
     let mut tracking = 0;
@@ -568,12 +387,12 @@ fn assign_category(
             tracking += 1;
             continue;
         }
-        if to_transfer {
+        if target == Target::Transfer {
             categorise::mark_transfer(ctx.db, tx.id)?;
         } else {
             // Read the transaction again: an earlier change can change it.
             let current = Transaction::get(ctx.db, tx.id)?.ok_or(AppError::NotFound)?;
-            if let Some(partner) = categorise::set_category(ctx.db, &current, target)?
+            if let Some(partner) = categorise::set_category(ctx.db, &current, category)?
                 && !selected_ids.contains(&partner.id)
             {
                 partners.insert(partner.id);
@@ -617,87 +436,28 @@ pub fn set_category_bulk(ctx: &mut Ctx<'_>) -> Result<Response> {
     let target_url = return_to(&form)?;
     let scope = form.text("scope", 10)?;
     let expected = form.optional_id("expected")?;
-    let account = form.optional_id("account")?;
-    let category = form.text("category", 20)?;
-    let q = form.text("q", 100)?;
-    let direction = form.text("direction", 10)?;
-    let amount_min = form.text("min", 32)?;
-    let amount_max = form.text("max", 32)?;
-    let date_from = form.date("from")?;
-    let date_to = form.date("to")?;
+    let fields = FilterFields::read(&form)?;
 
-    let to_transfer = category_id == "transfer";
-    let mut target = None;
-    if !to_transfer && category_id != "none" {
-        if !is_digits(&category_id) {
-            ctx.flash(&auth, "Select a category.", true)?;
-            return back(&target_url);
-        }
-        let id = category_id.parse().map_err(|_| AppError::NotFound)?;
-        target = Some(categorise::owned_category(ctx.db, auth.user.id, id)?.id);
-    }
-    let selected: Vec<Transaction> = if scope == "all" {
-        let input = FilterInput {
-            account,
-            category: &category,
-            q: &q,
-            direction: &direction,
-            amount_min: &amount_min,
-            amount_max: &amount_max,
-            date_from,
-            date_to,
-        };
-        let found = list_filter(ctx, &auth, &input)?;
-        if let Some(error) = &found.error {
-            ctx.flash(&auth, error, true)?;
-            return back(&target_url);
-        }
-        let sql = format!(
-            "SELECT {} {FROM} WHERE {} AND a.on_budget = 1 ORDER BY t.id",
-            Transaction::COLUMNS.replace("transactions.", "t."),
-            found.conditions.where_clause()
-        );
-        let mut stmt = ctx.db.prepare(&sql)?;
-        let rows: Vec<Transaction> = stmt
-            .query_map(rusqlite::params_from_iter(found.conditions.values.iter()), Transaction::from_row)?
-            .collect::<rusqlite::Result<_>>()?;
-        if Some(rows.len() as i64) != expected {
-            ctx.flash(
-                &auth,
-                "The matching transactions changed after the page was shown. Nothing is changed. \
-                 Examine the list and do the change again.",
-                true,
-            )?;
-            return back(&target_url);
-        }
-        rows
-    } else {
-        let mut ids: Vec<i64> = Vec::new();
-        for id in tx_ids {
-            if !ids.contains(&id) {
-                ids.push(id);
-            }
-        }
-        if ids.len() > PAGE_SIZE as usize {
-            ctx.flash(&auth, &format!("Select a maximum of {PAGE_SIZE} transactions."), true)?;
-            return back(&target_url);
-        }
-        let mut rows = Vec::new();
-        for id in &ids {
-            match Transaction::get(ctx.db, *id)? {
-                Some(tx) if tx.user_id == auth.user.id => rows.push(tx),
-                _ => return Err(AppError::NotFound),
-            }
-        }
-        rows.sort_by_key(|t| t.id);
-        rows
-    };
-    if selected.is_empty() {
-        ctx.flash(&auth, "Select one or more transactions.", true)?;
+    let target = target_category(ctx, auth.user.id, &category_id)?;
+    if target == Target::NotValid {
+        ctx.flash(&auth, "Select a category.", true)?;
         return back(&target_url);
     }
-    let message = assign_category(ctx, &selected, to_transfer, target)?;
-    ctx.flash(&auth, &message, false)?;
+    let selection = if scope == "all" {
+        selected_by_filter(ctx, auth.user.id, &fields, expected)?
+    } else {
+        selected_by_ids(ctx, auth.user.id, &tx_ids)?
+    };
+    let message = match selection {
+        Selection::Refused(message) => message,
+        Selection::Rows(rows) if rows.is_empty() => "Select one or more transactions.".into(),
+        Selection::Rows(rows) => {
+            let message = assign_category(ctx, &rows, target)?;
+            ctx.flash(&auth, &message, false)?;
+            return back(&target_url);
+        }
+    };
+    ctx.flash(&auth, &message, true)?;
     back(&target_url)
 }
 

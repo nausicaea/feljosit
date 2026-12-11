@@ -388,3 +388,13 @@ fn other_encodings() {
     assert!(parse_xml(&bom).is_ok());
     assert!(parse_xml(b"<Document>\xff</Document>").is_err());
 }
+
+#[test]
+fn value_date_replaces_a_missing_booking_date() {
+    let with_value_date = r#"<Ntry><Amt Ccy="CHF">1.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts>BOOK</Sts><ValDt><Dt>2026-01-05</Dt></ValDt></Ntry>"#;
+    let stmt = parse_xml(&doc(with_value_date)).unwrap().remove(0);
+    assert_eq!(stmt.transactions[0].booking_date, date(2026, 1, 5));
+    assert_eq!(stmt.transactions[0].value_date, Some(date(2026, 1, 5)));
+    let without_dates = r#"<Ntry><Amt Ccy="CHF">1.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts>BOOK</Sts></Ntry>"#;
+    assert!(error_of(&doc(without_dates)).contains("Entry has no booking date"));
+}
