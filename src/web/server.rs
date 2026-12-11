@@ -265,18 +265,18 @@ fn read_line(reader: &mut impl BufRead, budget: &mut usize) -> Result<Option<Str
     String::from_utf8(line).map(Some).map_err(|_| BadRequest(400, "Bad Request"))
 }
 
-/// Read the request line and the headers. `Ok(None)` means that the client sent nothing.
-fn read_head(
-    reader: &mut impl BufRead,
-    peer: Option<IpAddr>,
-    peer_is_loopback: bool,
-) -> Result<Option<Request>, BadRequest> {
+/// The method and the target of the request line.
+#[derive(Debug, PartialEq)]
+struct RequestLine<'a> {
+    method: &'a str,
+    path: &'a str,
+    query: &'a str,
+}
+
+/// Parse the request line, for example "GET /path?query HTTP/1.1".
+fn parse_request_line(line: &str) -> Result<RequestLine<'_>, BadRequest> {
     let bad = || BadRequest(400, "Bad Request");
-    let mut budget = MAX_HEAD_BYTES;
-    let Some(request_line) = read_line(reader, &mut budget)? else {
-        return Ok(None);
-    };
-    let mut parts = request_line.split(' ');
+    let mut parts = line.split(' ');
     let (Some(method), Some(target), Some(version), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
@@ -303,12 +303,17 @@ fn read_head(
     }
     let target = target.split('#').next().unwrap_or("/");
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    Ok(RequestLine { method, path, query })
+}
 
+/// Read the header lines up to the empty line. The names are in lower case.
+fn read_headers(reader: &mut impl BufRead, budget: &mut usize) -> Result<Vec<(String, String)>, BadRequest> {
+    let bad = || BadRequest(400, "Bad Request");
     let mut headers: Vec<(String, String)> = Vec::new();
     loop {
-        let line = read_line(reader, &mut budget)?.ok_or_else(bad)?;
+        let line = read_line(reader, budget)?.ok_or_else(bad)?;
         if line.is_empty() {
-            break;
+            return Ok(headers);
         }
         // Folded header lines are not permitted (RFC 9112, section 5.2).
         if line.starts_with([' ', '\t']) || headers.len() >= MAX_HEADERS {
@@ -322,7 +327,20 @@ fn read_head(
         }
         headers.push((name.to_ascii_lowercase(), value.trim_matches([' ', '\t']).to_string()));
     }
+}
 
+/// Read the request line and the headers. `Ok(None)` means that the client sent nothing.
+fn read_head(
+    reader: &mut impl BufRead,
+    peer: Option<IpAddr>,
+    peer_is_loopback: bool,
+) -> Result<Option<Request>, BadRequest> {
+    let mut budget = MAX_HEAD_BYTES;
+    let Some(request_line) = read_line(reader, &mut budget)? else {
+        return Ok(None);
+    };
+    let RequestLine { method, path, query } = parse_request_line(&request_line)?;
+    let headers = read_headers(reader, &mut budget)?;
     Ok(Some(Request {
         method: method.to_string(),
         path: path.to_string(),
@@ -443,6 +461,36 @@ mod tests {
         assert!(valid_header("location", "/a?b=c"));
         assert!(!valid_header("location", "/a\r\nset-cookie: x=y"));
         assert!(!valid_header("bad name", "x"));
+    }
+
+    #[test]
+    fn request_lines() {
+        let line = |method, path, query| RequestLine { method, path, query };
+        assert_eq!(parse_request_line("GET /a?b=c HTTP/1.1").ok(), Some(line("GET", "/a", "b=c")));
+        assert_eq!(parse_request_line("POST /a#top HTTP/1.0").ok(), Some(line("POST", "/a", "")));
+        assert_eq!(parse_request_line("GET https://example.test HTTP/1.1").ok(), Some(line("GET", "/", "")));
+        assert_eq!(parse_request_line("GET http://h/x?y HTTP/1.1").ok(), Some(line("GET", "/x", "y")));
+        for (text, status) in [
+            ("GET / HTTP/2", 505),
+            ("GET /", 400),
+            ("GET / HTTP/1.1 x", 400),
+            ("get / HTTP/1.1", 400),
+            ("GET ftp://h/x HTTP/1.1", 400),
+            ("GET /a\x7f HTTP/1.1", 400),
+        ] {
+            assert!(matches!(parse_request_line(text), Err(BadRequest(s, _)) if s == status), "{text}");
+        }
+    }
+
+    #[test]
+    fn header_lines() {
+        let read = |text: &str| read_headers(&mut text.as_bytes(), &mut MAX_HEAD_BYTES.clone());
+        let headers = read("Host: a\r\nX-Name:\tvalue \r\n\r\nbody").ok().unwrap();
+        assert_eq!(headers, [("host".into(), "a".into()), ("x-name".into(), "value".into())]);
+        for text in ["Host: a\r\n", "Host: a\r\n folded\r\n\r\n", "No colon\r\n\r\n", "Bad name: x\r\n\r\n"] {
+            assert!(matches!(read(text), Err(BadRequest(400, _))), "{text}");
+        }
+        assert!(matches!(read_headers(&mut "Host: a\r\n\r\n".as_bytes(), &mut 4), Err(BadRequest(431, _))));
     }
 
     #[test]
