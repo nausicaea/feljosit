@@ -5,19 +5,15 @@
 
 ## Context
 
-The reports need bar charts and line charts. Chart libraries for the browser are
-large JavaScript dependencies. They often need inline styles, and a strict
-Content Security Policy does not permit inline styles. External CDNs would send
-data about the user to third parties.
+Chart libraries for the browser are large, often need inline styles that a strict Content Security Policy
+refuses, and a CDN sends data about the user to third parties.
 
 ## Decision
 
-The server calculates the chart geometry in Python (`feljosit.web.charts`).
-Jinja templates make inline SVG. Jinja escapes all text. Each chart has a table
-with the same data for screen readers.
+The server calculates the chart geometry. The templates make inline SVG with escaped text. Each chart has a
+table with the same data for screen readers.
 
 ## Consequences
 
-- Good: No JavaScript dependency and no CDN.
-- Good: The Content Security Policy can be strict.
+- Good: No JavaScript dependency, no CDN, and a strict Content Security Policy.
 - Bad: The charts are simple. They have no zoom and no animation.

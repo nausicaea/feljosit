@@ -7,8 +7,7 @@ also apply to agents. This file does not repeat them.
 ## Read before you change the code
 
 1. Read [CONTRIBUTING.md](CONTRIBUTING.md), especially the section "Rules".
-2. Read [docs/writing-style.md](docs/writing-style.md) before you write documentation.
-3. Read the related ADR in [docs/adr](docs/adr/README.md) before you change a feature.
+2. Read the related ADR in [docs/adr](docs/adr/README.md) before you change a feature.
 
 ## Structure
 
@@ -43,10 +42,8 @@ also apply to agents. This file does not repeat them.
 
 ## Procedure: complete a change
 
-1. Do the checks of CONTRIBUTING.md ("Procedure: do the checks before a pull request").
-2. Make sure that all checks pass without warnings.
-3. Write the commit message as a Conventional Commit.
-4. Do not change the version number or `CHANGELOG.md`. The maintainer does this with `cz bump`.
+1. Do the checks of CONTRIBUTING.md. Make sure that they pass without warnings.
+2. Do not change the version number or `CHANGELOG.md`. The maintainer does this with `cz bump`.
 
 ## Old names
 

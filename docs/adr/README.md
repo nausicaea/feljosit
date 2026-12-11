@@ -1,22 +1,17 @@
 # Architecture decision records
 
-This directory contains the architecture decision records (ADRs) of Feljosit.
-An ADR records one important decision, the context and the consequences.
-
-We use the [MADR](https://adr.github.io/madr/) format. We write the ADRs in
-ASD-STE100 Simplified Technical English (see [the writing rules](../writing-style.md)).
+An ADR records one important decision, the context and the consequences. We use the MADR format of
+`0000-template.md`.
 
 ## Procedure: add an ADR
 
-1. Copy `0000-template.md`.
-2. Give the file the next number and a short name.
-3. Write the context, the options and the decision.
-4. Set the status to "Proposed".
-5. Open a pull request.
-6. When the maintainers accept the pull request, set the status to "Accepted".
+1. Copy `0000-template.md`. Give the file the next number and a short name.
+2. Write the context, the options and the decision. Set the status to "Proposed".
+3. Add a row to the index below, and open a pull request.
+4. When the maintainers accept the pull request, set the status to "Accepted".
 
-Do not change an accepted ADR. If a decision changes, write a new ADR.
-Then set the status of the old ADR to "Superseded by ADR-NNNN".
+Do not change an accepted decision. If a decision changes, write a new ADR. Then set the status of the old
+ADR to "Superseded by ADR-NNNN".
 
 ## Index
 

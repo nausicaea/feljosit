@@ -5,16 +5,14 @@
 
 ## Context
 
-Feljosit has few maintainers. A new maintainer must understand why the
-application works as it does. Comments in the code do not give this history.
+A new maintainer or an AI coding agent must understand why Feljosit works as it does. The code does not give
+this history.
 
 ## Decision
 
-We record each important decision in an ADR. We use the MADR format.
-We write the ADRs in ASD-STE100 Simplified Technical English.
+We record each important decision in an ADR, in the MADR format.
 
 ## Consequences
 
-- Good: New maintainers can read the reasons for the design.
-- Good: A pull request that changes the architecture must include an ADR.
+- Good: Maintainers and agents can read the reasons for the design.
 - Bad: Each important decision needs some more work.
