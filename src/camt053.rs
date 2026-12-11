@@ -368,6 +368,59 @@ impl Ctx {
     }
 }
 
+/// One transaction of an entry: the amount without sign, the currency, the sign, and the details.
+#[derive(Clone)]
+struct Item<'a, 'input> {
+    details: Option<Node<'a, 'input>>,
+    value: i64,
+    currency: String,
+    sign: i64,
+}
+
+/// The booking date of an entry. Without a booking date: the value date.
+fn booking_date(entry: Node<'_, '_>) -> Result<Date> {
+    match parse_date(Some(entry), "BookgDt")? {
+        Some(date) => Ok(date),
+        None => match parse_date(Some(entry), "ValDt")? {
+            Some(date) => Ok(date),
+            None => err("Entry has no booking date"),
+        },
+    }
+}
+
+/// The transactions of a batch entry: one for each detail. The function splits the entry only if each detail
+/// has its own amount in the currency of the entry. Else it returns the entry as one transaction.
+fn split_items<'a, 'input>(
+    details: &[Node<'a, 'input>],
+    entry: &Item<'a, 'input>,
+) -> Result<Vec<Item<'a, 'input>>> {
+    let has_amounts =
+        details.iter().all(|d| find(*d, "Amt").is_some() || find(*d, "AmtDtls/TxAmt/Amt").is_some());
+    if details.len() < 2 || !has_amounts {
+        return Ok(vec![entry.clone()]);
+    }
+    let mut items = Vec::new();
+    for d in details {
+        let found = match amount(Some(*d), "Amt")? {
+            Some(a) => Some(a),
+            None => amount(Some(*d), "AmtDtls/TxAmt/Amt")?,
+        };
+        let Some((value, currency)) = found else {
+            return err("Transaction detail has no amount");
+        };
+        let sign = match text(Some(*d), "CdtDbtInd") {
+            Some(indicator) => self::sign(Some(&indicator))?,
+            None => entry.sign,
+        };
+        // TxAmt can be in the instructed currency. Use the entry currency only.
+        if currency != entry.currency {
+            return Ok(vec![entry.clone()]);
+        }
+        items.push(Item { details: Some(*d), value, currency, sign });
+    }
+    Ok(items)
+}
+
 fn entry_transactions(
     ctx: &mut Ctx,
     entry: Node<'_, '_>,
@@ -375,51 +428,19 @@ fn entry_transactions(
     out: &mut Vec<StatementTransaction>,
 ) -> Result<()> {
     let reversal = text(Some(entry), "RvslInd").is_some_and(|v| v.to_lowercase() == "true");
-    let Some(entry_amount) = amount(Some(entry), "Amt")? else {
+    let Some((value, currency)) = amount(Some(entry), "Amt")? else {
         return err("Entry has no amount");
     };
-    let entry_sign = sign(text(Some(entry), "CdtDbtInd").as_deref())?;
-    let booking = match parse_date(Some(entry), "BookgDt")? {
-        Some(date) => date,
-        None => match parse_date(Some(entry), "ValDt")? {
-            Some(date) => date,
-            None => return err("Entry has no booking date"),
-        },
-    };
+    let sign = sign(text(Some(entry), "CdtDbtInd").as_deref())?;
+    let booking = booking_date(entry)?;
     let value_date = parse_date(Some(entry), "ValDt")?;
     let entry_ref = text(Some(entry), "AcctSvcrRef").or_else(|| text(Some(entry), "NtryRef"));
 
     let details_list = find_all(entry, "NtryDtls/TxDtls");
-    // Only split a batch entry if each detail has its own amount.
-    let mut split = details_list.len() > 1
-        && details_list.iter().all(|d| find(*d, "Amt").is_some() || find(*d, "AmtDtls/TxAmt/Amt").is_some());
-    let mut items: Vec<(Option<Node<'_, '_>>, i64, String, i64)> = Vec::new();
-    if split {
-        for d in &details_list {
-            let found = match amount(Some(*d), "Amt")? {
-                Some(a) => Some(a),
-                None => amount(Some(*d), "AmtDtls/TxAmt/Amt")?,
-            };
-            let Some((value, currency)) = found else {
-                return err("Transaction detail has no amount");
-            };
-            let d_sign = match text(Some(*d), "CdtDbtInd") {
-                Some(indicator) => sign(Some(&indicator))?,
-                None => entry_sign,
-            };
-            // TxAmt can be in the instructed currency. Use the entry currency only.
-            if currency != entry_amount.1 {
-                split = false;
-                break;
-            }
-            items.push((Some(*d), value, currency, d_sign));
-        }
-    }
-    if !split {
-        items = vec![(details_list.first().copied(), entry_amount.0, entry_amount.1.clone(), entry_sign)];
-    }
+    let whole = Item { details: details_list.first().copied(), value, currency, sign };
+    let items = split_items(&details_list, &whole)?;
 
-    for (index, (details, value, currency, item_sign)) in items.into_iter().enumerate() {
+    for (index, Item { details, value, currency, sign: item_sign }) in items.into_iter().enumerate() {
         let role = if item_sign < 0 { "Cdtr" } else { "Dbtr" };
         let mut counterparty = details.and_then(|d| party_name(d, role)).unwrap_or_default();
         let counterparty_iban = details.and_then(|d| party_iban(d, role));
