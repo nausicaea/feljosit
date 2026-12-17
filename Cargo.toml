@@ -11,7 +11,7 @@ publish = false
 
 [dependencies]
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc"] }
-jiff = { version = "=1.0.3", features = ["serde"] }
+jiff = { version = "=1.1.1", features = ["serde"] }
 getrandom = "=0.4.3"
 minijinja = { version = "=3.1.0", features = ["preserve_order", "serde"] }
 roxmltree = "=0.21.2"
