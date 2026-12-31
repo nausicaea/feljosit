@@ -13,7 +13,7 @@
 ARG BINARY=source
 
 # Stage: compile a static executable (musl) from the source code.
-FROM docker.io/library/rust:1.100.0-alpine@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS source
+FROM docker.io/library/rust:1.100.1-alpine@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb0193df54e7caa6d32 AS source
 # The build compiles SQLite. It needs the C library headers of musl.
 RUN apk add --no-cache musl-dev
 WORKDIR /build
